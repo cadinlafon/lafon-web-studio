@@ -1,0 +1,58 @@
+# LaFon Page Studio — edge Worker
+# Serves the private API (publishing, uploads, domains, previews) and every published website.
+name = "lafon-page-studio"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Published sites (HTML, sitemap, routing tables) live in Workers KV — free, no card required.
+[[kv_namespaces]]
+binding = "SITES"
+id = "c47c06e530ed49789f224b470e9c8c35"
+
+# Optional: switch published-site storage to R2 instead by enabling R2 on the account,
+# creating the bucket, and replacing the KV block above with:
+# [[r2_buckets]]
+# binding = "BUCKET"
+# bucket_name = "lafon-page-studio"
+
+# Free Workers Rate Limiting API (per-location counters). Used for forms and password attempts.
+[[ratelimits]]
+name = "FORM_LIMITER"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "PASSWORD_LIMITER"
+namespace_id = "1002"
+simple = { limit = 10, period = 60 }
+
+[vars]
+# Firebase project that holds the Firestore database and Auth users.
+FIREBASE_PROJECT_ID = "farm-ops-app"
+# Origins allowed to call /api/* (the editor app). Comma-separated.
+ALLOWED_ORIGINS = "https://lafondevpages.web.app,https://lafondevpages.firebaseapp.com,http://localhost:5340,http://127.0.0.1:5340"
+# Hostname this Worker answers API calls on (e.g. studio-api.example.com or lafon-page-studio.<you>.workers.dev).
+API_HOST = "lafon-page-studio.cadinlafon.workers.dev"
+# Public base URL used for media links and default site URLs (no trailing slash).
+PUBLIC_BASE_URL = "https://lafon-page-studio.cadinlafon.workers.dev"
+# Name of this Worker script, used when attaching custom domains through the Cloudflare API.
+WORKER_SCRIPT_NAME = "lafon-page-studio"
+# Optional Cloudflare for SaaS: zone id + CNAME target for external-DNS (CNAME) connections.
+SAAS_ZONE_ID = ""
+SAAS_CNAME_TARGET = ""
+# Backblaze B2 bucket for uploaded media (images, video, fonts, PDFs). Keys are secrets (below).
+# Leave B2_ENDPOINT empty to keep media in R2 instead.
+B2_BUCKET = "lafon-pages"
+B2_ENDPOINT = "s3.us-west-004.backblazeb2.com"
+# Local development only: talk to Firebase emulators instead of production.
+FIRESTORE_EMULATOR_HOST = ""
+AUTH_EMULATOR = "false"
+
+# Secrets (set with `wrangler secret put NAME`, or in worker/.dev.vars for local dev):
+#   FIREBASE_SERVICE_ACCOUNT   JSON key of a service account with the "Cloud Datastore User" role
+#   CLOUDFLARE_API_TOKEN       token with Zone:Read, Zone:Edit (zone create), DNS:Edit, Workers Routes/Custom Domains:Edit, SSL:Read
+#   CLOUDFLARE_ACCOUNT_ID      your Cloudflare account id
+#   SESSION_SECRET             random 32+ byte string used to sign password-page cookies and visitor hashes
+#   B2_KEY_ID                  Backblaze application key ID (restricted to the lafon-pages bucket)
+#   B2_APPLICATION_KEY         Backblaze application key

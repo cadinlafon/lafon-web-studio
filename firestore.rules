@@ -1,0 +1,174 @@
+rules_version = '2';
+
+// LaFon Page Studio — Firestore security rules.
+// Every workspace-scoped document carries `workspaceId`; membership lives at
+// workspaceMembers/{workspaceId}_{uid} so rules can look it up directly.
+// Privileged state (deployments, domains, assets, submissions, analytics) is written
+// only by the Worker with a service account, which bypasses these rules.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function authed() { return request.auth != null; }
+    function verified() { return authed() && request.auth.token.email_verified == true; }
+    function memberPath(ws) { return /databases/$(database)/documents/workspaceMembers/$(ws + '_' + request.auth.uid); }
+    function isMember(ws) { return verified() && exists(memberPath(ws)); }
+    function rank(r) { return r == 'owner' ? 3 : (r == 'admin' ? 2 : (r == 'editor' ? 1 : (r == 'viewer' ? 0 : -1))); }
+    function atLeast(ws, r) { return isMember(ws) && rank(get(memberPath(ws)).data.role) >= rank(r); }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function onlyChanges(keys) { return changed().hasOnly(keys); }
+    function keepsWorkspace() { return request.resource.data.workspaceId == resource.data.workspaceId; }
+    function email() { return request.auth.token.email.lower(); }
+
+    match /users/{uid} {
+      allow read, write: if authed() && request.auth.uid == uid;
+    }
+
+    match /workspaces/{ws} {
+      allow read: if isMember(ws);
+      // Created together with the owner's membership in one batch.
+      allow create: if verified()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['name', 'ownerId', 'createdAt', 'settings'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 80
+        && getAfter(memberPath(ws)).data.role == 'owner';
+      allow update: if atLeast(ws, 'owner') && onlyChanges(['name', 'settings']) && request.resource.data.name.size() <= 80;
+      allow delete: if false;
+    }
+
+    match /workspaceMembers/{memberId} {
+      function ws() { return request.resource.data.workspaceId; }
+      function invitation() { return get(/databases/$(database)/documents/invitations/$(ws() + '_' + email())); }
+      allow read: if verified() && (resource.data.userId == request.auth.uid || isMember(resource.data.workspaceId));
+      allow create: if verified()
+        && memberId == ws() + '_' + request.auth.uid
+        && request.resource.data.userId == request.auth.uid
+        && (
+          // Bootstrap: owner of a workspace created in the same batch.
+          (request.resource.data.role == 'owner'
+            && !exists(/databases/$(database)/documents/workspaces/$(ws()))
+            && getAfter(/databases/$(database)/documents/workspaces/$(ws())).data.ownerId == request.auth.uid)
+          ||
+          // Accepting a pending invitation addressed to this verified email, with exactly the invited role.
+          (request.resource.data.role in ['admin', 'editor', 'viewer']
+            && invitation().data.status == 'pending'
+            && invitation().data.email == email()
+            && invitation().data.role == request.resource.data.role
+            && invitation().data.workspaceId == ws())
+        );
+      // Owners can change roles of non-owners (never to owner).
+      allow update: if atLeast(resource.data.workspaceId, 'owner')
+        && resource.data.role != 'owner'
+        && onlyChanges(['role'])
+        && request.resource.data.role in ['admin', 'editor', 'viewer'];
+      // Owners remove non-owners; anyone except the owner can leave.
+      allow delete: if verified() && resource.data.role != 'owner'
+        && (atLeast(resource.data.workspaceId, 'owner') || resource.data.userId == request.auth.uid);
+    }
+
+    match /invitations/{id} {
+      allow read: if verified() && (resource.data.email == email() || atLeast(resource.data.workspaceId, 'owner'));
+      allow create, update: if atLeast(request.resource.data.workspaceId, 'owner')
+          && id == request.resource.data.workspaceId + '_' + request.resource.data.email
+          && request.resource.data.role in ['admin', 'editor', 'viewer']
+          && request.resource.data.status in ['pending', 'revoked']
+          && request.resource.data.invitedBy == request.auth.uid
+        || (resource != null && resource.data.email == email() && resource.data.status == 'pending'
+          && onlyChanges(['status', 'acceptedBy', 'acceptedAt'])
+          && request.resource.data.status == 'accepted' && request.resource.data.acceptedBy == request.auth.uid);
+      allow delete: if atLeast(resource.data.workspaceId, 'owner');
+    }
+
+    match /websites/{id} {
+      function serverFields() { return ['currentDeploymentId', 'publishedUrl', 'publishedAt', 'publishVersion', 'primaryDomainId', 'primaryHostname', 'lastPublishError', 'publishStartedAt', 'workspaceId', 'createdBy', 'createdAt']; }
+      allow read: if isMember(resource.data.workspaceId);
+      allow create: if atLeast(request.resource.data.workspaceId, 'admin')
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.status == 'draft'
+        && request.resource.data.currentDeploymentId == null
+        && request.resource.data.primaryHostname == null
+        && !request.resource.data.keys().hasAny(['publishVersion', 'publishStartedAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 80;
+      allow update: if keepsWorkspace() && (
+        (atLeast(resource.data.workspaceId, 'admin')
+          && !changed().hasAny(serverFields())
+          && request.resource.data.name.size() <= 80
+          && (!changed().hasAny(['status'])
+              || request.resource.data.status in ['archived', 'draft']
+              || (request.resource.data.status == 'published' && resource.data.currentDeploymentId != null)))
+        // Editors only touch updatedAt (when they save page content).
+        || (atLeast(resource.data.workspaceId, 'editor') && onlyChanges(['updatedAt']))
+      );
+      allow delete: if atLeast(resource.data.workspaceId, 'owner');
+    }
+
+    match /pages/{id} {
+      function siteWs() { return getAfter(/databases/$(database)/documents/websites/$(request.resource.data.websiteId)).data.workspaceId; }
+      allow read: if isMember(resource.data.workspaceId);
+      allow create: if atLeast(request.resource.data.workspaceId, 'admin')
+        && siteWs() == request.resource.data.workspaceId
+        && request.resource.data.revision == 1
+        && request.resource.data.contentJson.size() < 1000000
+        && request.resource.data.get('publishedVersion', null) == null;
+      allow update: if keepsWorkspace()
+        && request.resource.data.websiteId == resource.data.websiteId
+        && (
+          // Content saves: revision must advance by exactly one (rejects stale writers).
+          (atLeast(resource.data.workspaceId, 'editor')
+            && onlyChanges(['contentJson', 'revision', 'updatedAt', 'updatedBy'])
+            && request.resource.data.revision == resource.data.revision + 1
+            && request.resource.data.updatedBy == request.auth.uid
+            && request.resource.data.contentJson.size() < 1000000)
+          ||
+          (atLeast(resource.data.workspaceId, 'admin')
+            && onlyChanges(['name', 'slug', 'isHomepage', 'seo', 'protection', 'order', 'updatedAt', 'updatedBy']))
+        );
+      allow delete: if atLeast(resource.data.workspaceId, 'admin');
+    }
+
+    match /pageVersions/{id} {
+      allow read: if isMember(resource.data.workspaceId);
+      allow create: if atLeast(request.resource.data.workspaceId, 'editor')
+        && get(/databases/$(database)/documents/pages/$(request.resource.data.pageId)).data.workspaceId == request.resource.data.workspaceId
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.contentJson.size() < 1000000;
+      allow update: if false;
+      allow delete: if atLeast(resource.data.workspaceId, 'admin');
+    }
+
+    match /reusableComponents/{id} {
+      allow read: if isMember(resource.data.workspaceId);
+      allow create: if atLeast(request.resource.data.workspaceId, 'editor') && request.resource.data.contentJson.size() < 500000;
+      allow update: if atLeast(resource.data.workspaceId, 'editor') && keepsWorkspace() && request.resource.data.contentJson.size() < 500000;
+      allow delete: if atLeast(resource.data.workspaceId, 'admin');
+    }
+
+    match /templates/{id} {
+      allow read: if isMember(resource.data.workspaceId);
+      allow create: if atLeast(request.resource.data.workspaceId, 'admin') && request.resource.data.pagesJson.size() < 1000000;
+      allow update: if atLeast(resource.data.workspaceId, 'admin') && keepsWorkspace();
+      allow delete: if atLeast(resource.data.workspaceId, 'admin');
+    }
+
+    match /assets/{id} {
+      allow read: if isMember(resource.data.workspaceId);
+      // Files are uploaded through the Worker, which validates and writes the document.
+      allow update: if atLeast(resource.data.workspaceId, 'editor') && onlyChanges(['name', 'websiteId']);
+      allow create, delete: if false;
+    }
+
+    match /formSubmissions/{id} {
+      allow read: if isMember(resource.data.workspaceId);
+      allow update: if atLeast(resource.data.workspaceId, 'editor') && onlyChanges(['status']) && request.resource.data.status in ['new', 'read', 'archived', 'spam'];
+      allow delete: if atLeast(resource.data.workspaceId, 'admin');
+      allow create: if false;
+    }
+
+    match /domains/{id} { allow read: if isMember(resource.data.workspaceId); allow write: if false; }
+    match /publishingJobs/{id} { allow read: if isMember(resource.data.workspaceId); allow write: if false; }
+    match /forms/{id} { allow read: if isMember(resource.data.workspaceId); allow write: if false; }
+    match /analyticsDaily/{id} { allow read: if isMember(resource.data.workspaceId); allow write: if false; }
+    match /auditLogs/{id} { allow read: if atLeast(resource.data.workspaceId, 'owner'); allow write: if false; }
+    match /previewTokens/{id} { allow read, write: if false; }
+
+    match /{document=**} { allow read, write: if false; }
+  }
+}

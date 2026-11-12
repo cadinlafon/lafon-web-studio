@@ -1,0 +1,13 @@
+# Copy to worker/.dev.vars for `wrangler dev`. Never commit the real file.
+FIREBASE_SERVICE_ACCOUNT=
+CLOUDFLARE_API_TOKEN=
+CLOUDFLARE_ACCOUNT_ID=
+SESSION_SECRET=change-me-to-a-long-random-string
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8080
+AUTH_EMULATOR=true
+# Backblaze B2 application key (restricted to the lafon-pages bucket, Read and Write)
+B2_KEY_ID=
+B2_APPLICATION_KEY=
+# Local Worker address (overrides the production values in wrangler.toml)
+PUBLIC_BASE_URL=http://127.0.0.1:8787
+API_HOST=127.0.0.1:8787

@@ -1,0 +1,7 @@
+{
+  "_note": "Fake Google accounts for the local Firebase Auth emulator only. They appear in the emulator's Google sign-in popup.",
+  "users": [
+    { "email": "owner@lps.test", "displayName": "Test Owner", "sub": "lps-test-owner" },
+    { "email": "editor@lps.test", "displayName": "Test Editor", "sub": "lps-test-editor" }
+  ]
+}

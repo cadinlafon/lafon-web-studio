@@ -1,0 +1,16 @@
+{
+  "indexes": [
+    { "collectionGroup": "pageVersions", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "workspaceId", "order": "ASCENDING" }, { "fieldPath": "pageId", "order": "ASCENDING" }, { "fieldPath": "versionNumber", "order": "DESCENDING" } ] },
+    { "collectionGroup": "publishingJobs", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "workspaceId", "order": "ASCENDING" }, { "fieldPath": "websiteId", "order": "ASCENDING" }, { "fieldPath": "startedAt", "order": "DESCENDING" } ] },
+    { "collectionGroup": "formSubmissions", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "workspaceId", "order": "ASCENDING" }, { "fieldPath": "websiteId", "order": "ASCENDING" }, { "fieldPath": "submittedAt", "order": "DESCENDING" } ] },
+    { "collectionGroup": "formSubmissions", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "workspaceId", "order": "ASCENDING" }, { "fieldPath": "submittedAt", "order": "DESCENDING" } ] },
+    { "collectionGroup": "analyticsDaily", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "workspaceId", "order": "ASCENDING" }, { "fieldPath": "websiteId", "order": "ASCENDING" }, { "fieldPath": "date", "order": "ASCENDING" } ] },
+    { "collectionGroup": "auditLogs", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "workspaceId", "order": "ASCENDING" }, { "fieldPath": "createdAt", "order": "DESCENDING" } ] }
+  ],
+  "fieldOverrides": [
+    { "collectionGroup": "pages", "fieldPath": "contentJson", "indexes": [] },
+    { "collectionGroup": "pageVersions", "fieldPath": "contentJson", "indexes": [] },
+    { "collectionGroup": "reusableComponents", "fieldPath": "contentJson", "indexes": [] },
+    { "collectionGroup": "templates", "fieldPath": "pagesJson", "indexes": [] }
+  ]
+}
