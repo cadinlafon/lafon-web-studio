@@ -15,12 +15,16 @@ const config = createConfig()
 type FreeModel = { id: string; name: string; context: number }
 let modelCache: { at: number; list: FreeModel[] } | null = null
 
-// Preferred order when the user does not pick: strong instruction-followers first.
-const PREFERENCE = ['deepseek/deepseek-chat', 'deepseek/deepseek-r1', 'qwen/qwen3', 'meta-llama/llama-3.3-70b', 'google/gemini', 'openai/gpt-oss', 'mistralai/mistral', 'z-ai/glm', 'moonshotai/kimi', 'nvidia/']
+// Preferred order when the user does not pick: strong instruction-followers first (checked Nov 2026),
+// then any other free model, with small/"mini" models last. The free lineup changes often.
+const PREFERENCE = ['nvidia/nemotron-3-ultra', 'baidu/ernie', 'google/gemma-4-31b', 'deepseek/', 'qwen/qwen3', 'meta-llama/llama-3.3-70b', 'openai/gpt-oss', 'google/gemma', 'dots-studio/', 'nvidia/nemotron-3.5-super', 'mistralai/']
+const SMALL = /(\b|-)(\d(\.\d)?b|nano|mini|small|lightning|flint)(\b|-|:)/i
 const rank = (id: string) => {
   const i = PREFERENCE.findIndex((p) => id.startsWith(p))
-  return i < 0 ? PREFERENCE.length : i
+  return (i < 0 ? PREFERENCE.length : i) + (SMALL.test(id) ? 100 : 0)
 }
+// Free endpoints that only work inside listed "agentic harness" apps.
+const BLOCKED = /^thinkingmachines\//
 
 export async function freeModels(): Promise<FreeModel[]> {
   if (modelCache && Date.now() - modelCache.at < 60 * 60 * 1000) return modelCache.list
@@ -35,7 +39,7 @@ export async function freeModels(): Promise<FreeModel[]> {
       const p = m.pricing || {}
       const free = Number(p.prompt) === 0 && Number(p.completion) === 0 && Number(p.request || 0) === 0
       const text = !m.architecture?.output_modalities || m.architecture.output_modalities.includes('text')
-      return free && text && String(m.id).endsWith(':free') && (m.context_length || 0) >= 16000
+      return free && text && String(m.id).endsWith(':free') && !BLOCKED.test(String(m.id)) && (m.context_length || 0) >= 16000
     })
     .map((m) => ({ id: String(m.id), name: String(m.name || m.id).replace(/\s*\(free\)\s*$/i, ''), context: Number(m.context_length) || 0 }))
     .sort((a, b) => rank(a.id) - rank(b.id) || b.context - a.context)
