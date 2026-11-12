@@ -6,6 +6,7 @@ import { styleClass, styleCss, type ResponsiveStyle } from '../style'
 import type { BlockContext, FormFieldDef, LinkValue } from '../types'
 import { makeFields, type FieldRenderers } from './fields'
 import { ICONS, ICON_NAMES } from './icons'
+import { EMBED_PROVIDERS, resolveEmbed, sandboxDoc } from '../embeds'
 
 export type AssetValue = string | { url: string; alt?: string; width?: number; height?: number; variants?: { width: number; url: string }[] } | null | undefined
 
@@ -147,12 +148,75 @@ export const CATEGORIES = {
   layout: { title: 'Layout', components: ['Section', 'Container', 'Columns', 'Grid', 'Spacer', 'Divider'] },
   basic: { title: 'Basic', components: ['Heading', 'Paragraph', 'RichText', 'Button', 'List', 'Icon'] },
   media: { title: 'Media', components: ['Image', 'Gallery', 'Video'] },
+  embeds: { title: 'Embeds', components: ['Embed', ...EMBED_PROVIDERS.filter((p) => p.kind !== 'custom').map((p) => embedComponentName(p.kind))] },
   sections: {
     title: 'Sections',
     components: ['Header', 'NavigationBar', 'Hero', 'Features', 'CallToAction', 'Testimonials', 'Pricing', 'Faq', 'Stats', 'Logos', 'SocialLinks', 'Footer'],
   },
   forms: { title: 'Forms', components: ['ContactForm', 'SignupForm'] },
   advanced: { title: 'Advanced', components: ['CustomHtml', 'ReusableRef'] },
+}
+
+/** Puck component name for an embed service ("googlemaps" → "EmbedGooglemaps"). */
+export function embedComponentName(kind: string): string {
+  return `Embed${kind[0].toUpperCase()}${kind.slice(1)}`
+}
+
+function EmbedView({ id, kind, code, height, title, style, puck }: any) {
+  const ctx = getCtx(puck)
+  const edit = ctx.mode === 'edit'
+  const r = resolveEmbed(kind, code)
+  const px = /^\d{2,4}(px)?$/.test(String(height || '').trim()) ? `${parseInt(height, 10)}px` : ''
+  let body: ReactNode = null
+  if (r.type === 'empty' || r.type === 'error') {
+    if (!edit) return <></>
+    const p = r.provider
+    body = (
+      <div className="lps-placeholder lps-embed-empty">
+        <div>
+          <strong>{p ? p.label : 'Embed'}</strong>
+          <div>{r.type === 'error' ? r.message : p ? p.hint : 'Paste any embed code or link in the Embed code field. YouTube, Spotify, Google Maps, Calendly and more are detected automatically.'}</div>
+        </div>
+      </div>
+    )
+  } else if (r.type === 'iframe') {
+    const sized = px || (r.aspect ? '' : `${r.height || 400}px`)
+    body = (
+      <div className={cx('lps-embed', !sized && 'lps-ratio')} style={sized ? undefined : { aspectRatio: r.aspect }}>
+        <iframe
+          src={r.src}
+          title={title || r.provider.label}
+          loading="lazy"
+          allow={r.allow}
+          allowFullScreen
+          referrerPolicy="strict-origin-when-cross-origin"
+          style={sized ? { height: sized } : undefined}
+        />
+        {edit && <div className="lps-embed-cover" aria-hidden />}
+      </div>
+    )
+  } else {
+    body = (
+      <div className="lps-embed">
+        <iframe
+          title={title || 'Embedded content'}
+          // No allow-same-origin: pasted code can never reach the page, the site or the editor.
+          sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-presentation"
+          allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+          srcDoc={sandboxDoc(r.html)}
+          style={{ height: px || `${r.height || 400}px` }}
+          loading="lazy"
+        />
+        {edit && <div className="lps-embed-cover" aria-hidden />}
+      </div>
+    )
+  }
+  return (
+    <>
+      <Css id={id} style={style} />
+      <div className={styleClass(id)}>{body}</div>
+    </>
+  )
 }
 
 export function createConfig(renderers: FieldRenderers = {}): Config {
@@ -463,6 +527,35 @@ export function createConfig(renderers: FieldRenderers = {}): Config {
         )
       },
     },
+
+    /* ---------------------------------------------------------- embeds */
+    Embed: {
+      label: 'Embed code',
+      fields: {
+        code: { type: 'textarea', label: 'Embed code or link', placeholder: 'Paste an <iframe>, <script> embed or a share link' } as any,
+        height: { type: 'text', label: 'Height (px, blank = automatic)', placeholder: '400' } as any,
+        title: f.text('Accessible title'),
+        style: f.style(),
+      },
+      defaultProps: { kind: 'auto', code: '', height: '', title: '', style: {} },
+      render: (props: any) => <EmbedView {...props} kind="auto" />,
+    },
+    ...Object.fromEntries(
+      EMBED_PROVIDERS.filter((p) => p.kind !== 'custom').map((p) => [
+        embedComponentName(p.kind),
+        {
+          label: p.label,
+          fields: {
+            code: { type: 'textarea', label: p.kind === 'googlemaps' ? 'Address, Maps link or embed code' : `${p.label} link or embed code`, placeholder: p.example } as any,
+            height: { type: 'text', label: p.aspect ? 'Height (px, blank = fit width)' : `Height (px, blank = ${p.height})`, placeholder: String(p.height || '') } as any,
+            title: f.text('Accessible title'),
+            style: f.style(),
+          },
+          defaultProps: { code: '', height: '', title: '', style: {} },
+          render: (props: any) => <EmbedView {...props} kind={p.kind} />,
+        } as AnyComp,
+      ]),
+    ),
 
     /* ---------------------------------------------------------- sections */
     Header: {
