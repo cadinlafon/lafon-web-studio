@@ -27,6 +27,11 @@ name = "PASSWORD_LIMITER"
 namespace_id = "1002"
 simple = { limit = 10, period = 60 }
 
+[[ratelimits]]
+name = "AI_LIMITER"
+namespace_id = "1003"
+simple = { limit = 10, period = 60 }
+
 [vars]
 # Firebase project that holds the Firestore database and Auth users.
 FIREBASE_PROJECT_ID = "farm-ops-app"

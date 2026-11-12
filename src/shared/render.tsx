@@ -56,6 +56,7 @@ export function collectForms(config: Config, data: Data): FormDefinition[] {
   walkItems(config, data.content as any, (it) => {
     // Use the same default props the renderer uses, so the published schema matches the rendered form.
     const p = propsWithDefaults(config, it)
+    if (it.type === 'Form') out.push({ formId: p.id, name: p.formName || 'Form', fields: normalizeFormFields(p.fields) })
     if (it.type === 'ContactForm') out.push({ formId: p.id, name: p.formName || 'Contact', fields: normalizeFormFields(p.fields) })
     if (it.type === 'SignupForm') out.push({ formId: p.id, name: p.formName || 'Signup', fields: signupFields(!!p.collectName, p.placeholder) })
   })

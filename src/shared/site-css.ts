@@ -170,6 +170,46 @@ p{margin:0 0 1em}
 .lps-footer-bottom{border-top:1px solid var(--lps-border);margin-top:40px;padding-top:24px;color:var(--lps-muted);font-size:.9rem;display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
 
 .lps-html-frame{width:100%;border:0;display:block}
+.lps-edit-frozen{position:relative;outline:1px dashed #38bdf8;outline-offset:-1px}
+.lps-edit-frozen-tag{position:absolute;top:4px;right:4px;z-index:5;background:#0ea5e9;color:#fff;font:600 10px/1 system-ui,sans-serif;padding:4px 7px;border-radius:999px;pointer-events:none;letter-spacing:.02em}
+.lps-group{min-width:0}
+.lps-graphic{line-height:0}
+.lps-graphic img{display:inline-block}
+.lps-drawing{position:relative;width:100%;border-radius:var(--lps-radius)}
+.lps-drawing svg{display:block;width:100%;height:auto;overflow:visible}
+.lps-drawing-active{outline:2px dashed #8b5cf6;outline-offset:2px}
+.lps-drawing-hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--lps-muted);font-size:14px;border:1px dashed var(--lps-border);border-radius:var(--lps-radius);pointer-events:none}
+.lps-drawing:not(:has(path)){min-height:120px}
+.lps-popup{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:16px;opacity:0;transition:opacity .2s}
+.lps-popup.lps-open{opacity:1}
+.lps-popup[hidden]{display:none}
+.lps-popup-backdrop{position:absolute;inset:0;background:rgba(10,10,15,.55)}
+.lps-popup-box{position:relative;width:100%;max-height:calc(100vh - 32px);overflow:auto;background:var(--lps-bg,#fff);color:var(--lps-text);border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,.3);transform:translateY(12px) scale(.98);transition:transform .2s}
+.lps-open .lps-popup-box{transform:none}
+.lps-popup-bottom-right,.lps-popup-bottom-left{align-items:flex-end;pointer-events:none}
+.lps-popup-bottom-right{justify-content:flex-end}.lps-popup-bottom-left{justify-content:flex-start}
+.lps-popup-bottom-right .lps-popup-backdrop,.lps-popup-bottom-left .lps-popup-backdrop,.lps-popup-top .lps-popup-backdrop,.lps-popup-bottom .lps-popup-backdrop{display:none}
+.lps-popup-bottom-right .lps-popup-box,.lps-popup-bottom-left .lps-popup-box,.lps-popup-top .lps-popup-box,.lps-popup-bottom .lps-popup-box{pointer-events:auto}
+.lps-popup-top,.lps-popup-bottom{padding:0;pointer-events:none}
+.lps-popup-top{align-items:flex-start}.lps-popup-bottom{align-items:flex-end}
+.lps-popup-top .lps-popup-box,.lps-popup-bottom .lps-popup-box{max-width:none!important;border-radius:0}
+.lps-popup-close{position:absolute;top:8px;right:10px;z-index:2;width:32px;height:32px;border:0;border-radius:999px;background:transparent;color:inherit;font-size:24px;line-height:1;cursor:pointer;opacity:.6}
+.lps-popup-close:hover{opacity:1;background:rgba(127,127,127,.15)}
+.lps-popup-edit{padding:16px;background:repeating-linear-gradient(45deg,rgba(139,92,246,.06) 0 12px,transparent 12px 24px);border:1px dashed #8b5cf6;border-radius:12px}
+.lps-popup-edit-bar{font:600 11px/1.4 system-ui,sans-serif;color:#7c3aed;margin:0 0 10px;text-transform:uppercase;letter-spacing:.04em}
+.lps-popup-edit .lps-popup-box{transform:none;box-shadow:0 8px 30px rgba(0,0,0,.12)}
+.lps-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:640px}
+.lps-form-grid>*{grid-column:1/-1}
+.lps-form-grid>.lps-half{grid-column:auto}
+@media (max-width:560px){.lps-form-grid>.lps-half{grid-column:1/-1}}
+.lps-form-grid>button{justify-self:start}
+.lps-btn-center>button{justify-self:center;align-self:center}
+.lps-btn-full>button{justify-self:stretch;width:100%}
+.lps-radios{border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:6px}
+.lps-radios legend{font-weight:500;margin-bottom:4px;padding:0}
+.lps-radios .lps-check{display:flex;align-items:center;gap:8px;font-weight:400}
+.lps-help{display:block;color:var(--lps-muted);font-size:.85em;margin-top:4px}
+
 .lps-embed{position:relative;width:100%}
 .lps-embed>iframe{display:block;width:100%;border:0;border-radius:var(--lps-radius)}
 .lps-embed.lps-ratio>iframe{position:absolute;inset:0;height:100%}

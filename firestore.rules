@@ -124,6 +124,25 @@ service cloud.firestore {
       allow delete: if atLeast(resource.data.workspaceId, 'admin');
     }
 
+    // Components shown on every page of a website (navigation, footer…).
+    match /frozenItems/{id} {
+      function siteWsOf(w) { return get(/databases/$(database)/documents/websites/$(w)).data.workspaceId; }
+      function valid() {
+        let d = request.resource.data;
+        return d.itemJson is string && d.itemJson.size() < 500000
+          && d.name is string && d.name.size() <= 80
+          && d.position in ['top', 'bottom']
+          && d.excludePageIds is list && d.excludePageIds.size() <= 500
+          && d.order is number
+          && siteWsOf(d.websiteId) == d.workspaceId;
+      }
+      allow read: if isMember(resource.data.workspaceId);
+      allow create: if atLeast(request.resource.data.workspaceId, 'editor') && valid();
+      allow update: if atLeast(resource.data.workspaceId, 'editor') && keepsWorkspace()
+        && request.resource.data.websiteId == resource.data.websiteId && valid();
+      allow delete: if atLeast(resource.data.workspaceId, 'editor');
+    }
+
     match /pageVersions/{id} {
       allow read: if isMember(resource.data.workspaceId);
       allow create: if atLeast(request.resource.data.workspaceId, 'editor')

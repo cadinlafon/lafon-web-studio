@@ -1,3 +1,4 @@
+import { aiChat, listModels } from './ai'
 import { getIntegrations, mailchimpLists, saveIntegrations, testIntegration } from './integrations'
 import { requireUser } from './auth'
 import { deleteAsset, serveMedia, uploadAsset } from './assets'
@@ -51,6 +52,8 @@ async function api(req: Request, env: Env, ctx: ExecutionContext, url: URL): Pro
   if ((r = /^\/api\/websites\/([^/]+)\/integrations$/.exec(p))) return m === 'PUT' ? saveIntegrations(req, env, user, r[1]) : getIntegrations(env, user, r[1])
   if ((r = /^\/api\/websites\/([^/]+)\/integrations\/test$/.exec(p)) && m === 'POST') return testIntegration(req, env, user, r[1])
   if ((r = /^\/api\/websites\/([^/]+)\/integrations\/mailchimp\/lists$/.exec(p)) && m === 'POST') return mailchimpLists(req, env, user, r[1])
+  if (p === '/api/ai/models' && m === 'GET') return listModels(env)
+  if (p === '/api/ai/chat' && m === 'POST') return aiChat(req, env, user)
   if (p === '/api/assets' && m === 'POST') return uploadAsset(req, env, user)
   if ((r = /^\/api\/assets\/([^/]+)$/.exec(p)) && m === 'DELETE') return deleteAsset(env, user, decodeURIComponent(r[1]))
   if (p === '/api/domains/inspect' && m === 'POST') return inspect(req, env, user)

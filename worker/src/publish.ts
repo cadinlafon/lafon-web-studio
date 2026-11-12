@@ -9,6 +9,7 @@ import { buildZip } from './zip'
 import { getMedia } from './media'
 import { createConfig } from '../../src/shared/blocks'
 import { collectForms, collectReusableIds, default404, pageFile, pagePath, parseContent, renderDocument, renderRobots, renderSitemap } from '../../src/shared/render'
+import { withFrozen, type FrozenItem } from '../../src/shared/frozen'
 import type { Page, Website } from '../../src/shared/types'
 
 const config = createConfig()
@@ -68,7 +69,11 @@ export async function buildSite(env: Env, site: Website & Doc, pages: Page[], or
   const files = new Map<string, string>()
   const forms: Manifest['forms'] = {}
   const protectedPages: Manifest['protected'] = {}
-  const datas = pages.map((p) => ({ page: p, data: parseContent(p.contentJson) }))
+  const frozen = (await query(env, 'frozenItems', [
+    ['workspaceId', 'EQUAL', site.workspaceId],
+    ['websiteId', 'EQUAL', site.id],
+  ])) as unknown as FrozenItem[]
+  const datas = pages.map((p) => ({ page: p, data: withFrozen(parseContent(p.contentJson), frozen, p.id) }))
   const reusableIds = [...new Set(datas.flatMap((d) => collectReusableIds(config, d.data)))]
   const reusables = await loadReusables(env, site.workspaceId, reusableIds)
   // Linked components may themselves contain forms: include their items when collecting.
@@ -84,7 +89,7 @@ export async function buildSite(env: Env, site: Website & Doc, pages: Page[], or
   }
   const nf = pages.find((p) => p.id === notFoundId)
   if (nf) {
-    const data = parseContent(nf.contentJson)
+    const data = withFrozen(parseContent(nf.contentJson), frozen, nf.id)
     files.set('404.html', renderDocument({ config, website: site, page: { ...nf, seo: { ...nf.seo, noindex: true } }, pages, data, reusables, mode, siteOrigin: origin, includeCustomCode: true, path: '/' }))
   } else files.set('404.html', default404(site.name))
   const lastmod = new Date().toISOString().slice(0, 10)

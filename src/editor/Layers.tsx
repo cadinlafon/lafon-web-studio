@@ -1,6 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createUsePuck, type Config } from '@puckeditor/core'
-import { ArrowDown, ArrowUp, ChevronRight, ChevronsDownUp, ChevronsUpDown, Copy, Eye, EyeOff, Lock, Pencil, Trash2, Unlock } from 'lucide-react'
+import { useGetPuck } from '@puckeditor/core'
+import { ArrowDown, ArrowUp, ChevronRight, ChevronsDownUp, ChevronsUpDown, Copy, Eye, EyeOff, Group, Lock, Pencil, Snowflake, Trash2, Unlock } from 'lucide-react'
+import { toast } from 'sonner'
+import { groupItems } from './tree'
 import { useEffect, useMemo, useState } from 'react'
 import { useEditorEnv } from './context'
 import { cn } from '@/lib/utils'
@@ -51,6 +54,24 @@ export function LayersPanel() {
     if (path.some((id) => closed.has(id))) setClosed((prev) => new Set([...prev].filter((id) => !path.includes(id))))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId])
+  // Shift/⌘-click builds a multi-selection that can be grouped.
+  const [multi, setMulti] = useState<string[]>([])
+  const getPuck = useGetPuck()
+  const pick = (id: string, additive: boolean) => {
+    if (!additive) return setMulti([]), select(id)
+    setMulti((prev) => {
+      const base = prev.length ? prev : selectedId && selectedId !== id ? [selectedId] : []
+      return base.includes(id) ? base.filter((x) => x !== id) : [...base, id]
+    })
+  }
+  const groupMulti = () => {
+    const puck = getPuck()
+    const out = groupItems(puck.config, puck.appState.data, multi)
+    if ('error' in out) return toast.message(out.error)
+    puck.dispatch({ type: 'setData', data: out.data })
+    setMulti([])
+    setTimeout(() => select(out.groupId), 50)
+  }
   const toggleOpen = (id: string) => setClosed((prev) => (prev.has(id) ? new Set([...prev].filter((x) => x !== id)) : new Set([...prev, id])))
 
   const select = (id: string) => {
@@ -79,13 +100,25 @@ export function LayersPanel() {
         <IconBtn label="Expand all layers" onClick={() => setClosed(new Set())} icon={<ChevronsUpDown />} />
         <IconBtn label="Collapse all layers" onClick={() => setClosed(new Set(parents))} icon={<ChevronsDownUp />} />
       </div>
+      {multi.length > 0 && (
+        <div className="mx-3 mb-1.5 flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-2 py-1 text-[11px]">
+          <span className="flex-1">{multi.length} selected</span>
+          <button type="button" disabled={multi.length < 2} onClick={groupMulti} className="flex items-center gap-1 rounded bg-primary px-2 py-0.5 text-white disabled:opacity-40 cursor-pointer">
+            <Group className="h-3 w-3" /> Group
+          </button>
+          <button type="button" onClick={() => setMulti([])} className="text-muted hover:text-foreground cursor-pointer">
+            Clear
+          </button>
+        </div>
+      )}
+      {multi.length === 0 && <p className="px-3 pb-1 text-[10px] text-subtle">Shift-click layers to select several, then group them.</p>}
       {collapsed.size > 0 && (
         <button type="button" onClick={() => [...collapsed].forEach((id) => toggleCollapsed(id, false))} className="mx-3 mb-1 w-[calc(100%-24px)] rounded-md border border-dashed border-border py-1 text-[11px] text-muted hover:text-foreground cursor-pointer">
           Expand {collapsed.size} collapsed on canvas
         </button>
       )}
       {tree.map((n, i) => (
-        <LayerRow key={n.item.props.id} node={n} depth={0} index={i} count={tree.length} config={config} selectedId={selectedId} onSelect={select} onPatch={patch} onAct={act} closed={closed} onToggleOpen={toggleOpen} canvasCollapsed={collapsed} onToggleCanvas={toggleCollapsed} />
+        <LayerRow key={n.item.props.id} node={n} depth={0} index={i} count={tree.length} config={config} selectedId={selectedId} onSelect={pick} multi={multi} onPatch={patch} onAct={act} closed={closed} onToggleOpen={toggleOpen} canvasCollapsed={collapsed} onToggleCanvas={toggleCollapsed} />
       ))}
     </div>
   )
@@ -98,7 +131,8 @@ function LayerRow(props: {
   count: number
   config: Config
   selectedId?: string
-  onSelect: (id: string) => void
+  onSelect: (id: string, additive: boolean) => void
+  multi: string[]
   onPatch: (id: string, p: Record<string, unknown>) => void
   onAct: (id: string, k: 'up' | 'down' | 'dup' | 'del') => void
   closed: Set<string>
@@ -119,9 +153,9 @@ function LayerRow(props: {
   return (
     <div role="treeitem" aria-expanded={hasKids ? open : undefined} aria-selected={selectedId === id}>
       <div
-        className={cn('group flex h-7 items-center gap-1 pr-1 text-[12px] cursor-pointer', selectedId === id ? 'bg-primary/15 text-foreground' : 'text-muted hover:bg-panel-2 hover:text-foreground', hidden && 'opacity-50')}
+        className={cn('group flex h-7 items-center gap-1 pr-1 text-[12px] cursor-pointer', props.multi.includes(id) ? 'bg-primary/25 text-foreground ring-1 ring-inset ring-primary/50' : selectedId === id ? 'bg-primary/15 text-foreground' : 'text-muted hover:bg-panel-2 hover:text-foreground', hidden && 'opacity-50')}
         style={{ paddingLeft: 8 + depth * 14 }}
-        onClick={() => onSelect(id)}
+        onClick={(e) => onSelect(id, e.shiftKey || e.metaKey || e.ctrlKey)}
       >
         <button type="button" className={cn('flex h-4 w-4 items-center justify-center', !hasKids && 'invisible')} onClick={(e) => (e.stopPropagation(), props.onToggleOpen(id))} aria-label={open ? 'Collapse' : 'Expand'}>
           <ChevronRight className={cn('h-3 w-3 transition-transform', open && 'rotate-90')} />
@@ -147,6 +181,7 @@ function LayerRow(props: {
             {labelOf(config, item)}
           </span>
         )}
+        {item.props._frozen && <Snowflake className="h-3 w-3 text-sky-400" aria-label="On every page" />}
         {locked && <Lock className="h-3 w-3 text-warning" />}
         {onCanvasCollapsed && (
           <span onClick={(e) => e.stopPropagation()} className="group-hover:hidden">

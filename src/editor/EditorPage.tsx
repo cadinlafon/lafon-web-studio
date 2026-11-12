@@ -2,7 +2,7 @@
 import { createUsePuck, Drawer, Puck, registerOverlayPortal, useGetPuck, type Data, type Overrides, type PuckAction } from '@puckeditor/core'
 import '@puckeditor/core/puck.css'
 import {
-  ArrowLeft, Blocks, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Cloud, CloudOff, Eye, FileText, History, Home, Image as ImageIcon, Layers, Loader2, Package, Plus, Redo2, Rocket, Save, Type, Undo2, X,
+  ArrowLeft, Blocks, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Cloud, CloudOff, Eye, FileText, Group, History, Home, Image as ImageIcon, Layers, Loader2, Package, PenTool, Plus, Redo2, Rocket, Save, Shapes, Snowflake, Sparkles, Type, Undo2, Ungroup, X,
 } from 'lucide-react'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -15,7 +15,7 @@ import { confirm } from '@/components/ui/dialog'
 import { Dropdown, DropdownContent, DropdownItem, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown'
 import { cn, errorMessage, puckId, slugify, timeAgo } from '@/lib/utils'
 import { publishWebsite } from '@/services/publishing'
-import { createPage, getPage, listVersions, savePageContent, saveVersion, sortPages, subscribePages, subscribeWebsite, updateWebsite } from '@/services/websites'
+import { createPage, getPage, listVersions, savePageContent, saveVersion, sortPages, subscribeFrozen, subscribePages, subscribeWebsite, updateWebsite } from '@/services/websites'
 import { saveReusable, subscribeAssets, subscribeReusables } from '@/services/workspace'
 import { createConfig } from '@/shared/blocks'
 import { cloneWithNewIds, makeLinkResolver, parseContent, renderItemNode, slotNames, type PuckItem } from '@/shared/render'
@@ -28,6 +28,13 @@ import { fieldRenderers } from './fields'
 import { assetToValue, AssetThumb, FileDropZone, UploadButton } from './fields/AssetPicker'
 import { FontList, FontSelect, loadFont, siteFontChoices } from './fonts'
 import { LayersPanel } from './Layers'
+import { AiPanel } from './AiPanel'
+import { DrawPanel } from './DrawPanel'
+import { ElementsPanel } from './ElementsPanel'
+import { FrozenBox, FrozenContext, FrozenList, useFrozen, useFrozenActions, useFrozenSync } from './frozen'
+import { armInsert, handleArmedInsert } from './inserts'
+import { groupItems, patchItem, ungroup } from './tree'
+import { withFrozen, type FrozenItem } from '@/shared/frozen'
 import { clearBackup, readBackup, useAutosave, type SaveStatus } from './useAutosave'
 
 const usePuck = createUsePuck()
@@ -48,8 +55,6 @@ const CanvasCssContext = createContext('')
 // (that is what used to drop focus after the first typed letter).
 const OVERRIDES: Partial<Overrides> = { iframe: ({ children, document }) => <IframeStyles document={document}>{children}</IframeStyles> }
 
-/** Asset being dragged from the Assets panel; consumed when the drop inserts an Image. */
-let pendingAsset: Asset | null = null
 type ActionHandler = (action: PuckAction) => void
 
 type Mode = { kind: 'page'; site: Website; page: Page; pages: Page[] } | { kind: 'component'; component: ReusableComponent }
@@ -61,8 +66,10 @@ export default function EditorPage() {
   const [pages, setPages] = useState<Page[] | null>(null)
   const [page, setPage] = useState<Page | null | undefined>(undefined)
   const [reusables, setReusables] = useState<ReusableComponent[] | null>(null)
+  const [frozen, setFrozen] = useState<FrozenItem[] | null>(null)
 
   useEffect(() => (websiteId ? subscribeWebsite(websiteId, setSite) : undefined), [websiteId])
+  useEffect(() => (websiteId && workspaceId ? subscribeFrozen(workspaceId, websiteId, setFrozen) : undefined), [websiteId, workspaceId])
   useEffect(() => (websiteId && workspaceId ? subscribePages(workspaceId, websiteId, setPages) : undefined), [websiteId, workspaceId])
   useEffect(() => (workspaceId ? subscribeReusables(workspaceId, setReusables) : undefined), [workspaceId])
   // Load the page document once per page; the editor owns its content after that.
@@ -76,29 +83,30 @@ export default function EditorPage() {
     if (!reusables) return <Center><Spinner /></Center>
     const component = reusables.find((r) => r.id === componentId)
     if (!component) return <Center>Reusable component not found. <Link to="/templates" className="text-primary">Back</Link></Center>
-    return <EditorShell key={component.id} mode={{ kind: 'component', component }} reusables={reusables} />
+    return <EditorShell key={component.id} mode={{ kind: 'component', component }} reusables={reusables} frozen={[]} />
   }
-  if (site === undefined || page === undefined || !pages || !reusables) return <Center><Spinner /></Center>
+  if (site === undefined || page === undefined || !pages || !reusables || !frozen) return <Center><Spinner /></Center>
   if (!site || !page || page.websiteId !== site.id || site.workspaceId !== workspaceId) return <Center>Page not found. <Link to="/websites" className="text-primary">Back to websites</Link></Center>
-  return <EditorShell key={page.id} mode={{ kind: 'page', site, page, pages: sortPages(pages, site.pageOrder) }} reusables={reusables} />
+  return <EditorShell key={page.id} mode={{ kind: 'page', site, page, pages: sortPages(pages, site.pageOrder) }} reusables={reusables} frozen={frozen} />
 }
 
 function Center({ children }: { children: ReactNode }) {
   return <div className="flex h-full items-center justify-center gap-2 text-sm text-muted">{children}</div>
 }
 
-function EditorShell({ mode, reusables }: { mode: Mode; reusables: ReusableComponent[] }) {
+function EditorShell({ mode, reusables, frozen }: { mode: Mode; reusables: ReusableComponent[]; frozen: FrozenItem[] }) {
   const { user, can } = useAuth()
   const readOnly = !can('editor')
+  const pageId = mode.kind === 'page' ? mode.page.id : ''
   const initial = useMemo<Data>(() => {
     if (mode.kind === 'page') {
       const backup = readBackup(mode.page.id)
       if (backup && backup.baseRevision === mode.page.revision && backup.json !== mode.page.contentJson) {
         setTimeout(() => toast.message('Recovered unsaved changes from this browser', { description: 'They will be saved automatically.' }), 300)
-        return parseContent(backup.json)
+        return withFrozen(parseContent(backup.json), frozen, mode.page.id)
       }
       if (backup) clearBackup(mode.page.id)
-      return parseContent(mode.page.contentJson)
+      return withFrozen(parseContent(mode.page.contentJson), frozen, mode.page.id)
     }
     const item = JSON.parse(mode.component.contentJson)
     return { root: { props: {} }, content: [item], zones: {} }
@@ -119,9 +127,10 @@ function EditorShell({ mode, reusables }: { mode: Mode; reusables: ReusableCompo
     [],
   )
   const autosave = useAutosave({ key: mode.kind === 'page' ? mode.page.id : `rc-${mode.component.id}`, initialJson, initialRevision: mode.kind === 'page' ? mode.page.revision : 0, save, enabled: !readOnly })
-  // Flush recovered content right away.
+  const frozenSync = useFrozenSync({ site: mode.kind === 'page' ? mode.site : null, pageId, uid: user?.uid || '', list: frozen, readOnly, onPage: autosave.onChangeData as (d: Data) => void })
+  // Flush recovered content right away (the page's own content, without frozen items).
   useEffect(() => {
-    const j = JSON.stringify(initial)
+    const j = JSON.stringify(mode.kind === 'page' ? { ...initial, content: (initial.content as PuckItem[]).filter((c) => !c.props?._frozen) } : initial)
     if (j !== initialJson) autosave.onChange(j)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -156,6 +165,8 @@ function EditorShell({ mode, reusables }: { mode: Mode; reusables: ReusableCompo
     [collapseKey],
   )
   const actionHandler = useRef<ActionHandler | null>(null)
+  const puckApi = useRef<(() => any) | null>(null)
+  const [drawTool, setDrawTool] = useState<BlockContext['drawTool']>(null)
 
   const metadata = useMemo(() => {
     const ctx: BlockContext = {
@@ -167,35 +178,49 @@ function EditorShell({ mode, reusables }: { mode: Mode; reusables: ReusableCompo
       isCollapsed: (id) => collapsed.has(id),
       toggleCollapsed,
       interactive,
+      drawTool,
+      updateProps: (id, patch) => {
+        const puck = puckApi.current?.()
+        if (!puck) return
+        const next = patchItem(config, puck.appState.data, id, patch)
+        if (next) puck.dispatch({ type: 'setData', data: next })
+      },
     }
     ctx.renderItem = (item: any) => renderItemNode(config, item, ctx)
     return { ctx }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reusables, pages, site?.id, collapsed, toggleCollapsed])
+  }, [reusables, pages, site?.id, collapsed, toggleCollapsed, drawTool])
 
   const siteCss = globalStylesCss(site?.globalStyles) + SITE_CSS
   const globalStyles = site?.globalStyles
-  const env = useMemo(() => ({ websiteId: site?.id || null, pages, reusables, readOnly, globalStyles, collapsed, toggleCollapsed }), [site?.id, pages, reusables, readOnly, globalStyles, collapsed, toggleCollapsed])
+  const env = useMemo(() => ({ websiteId: site?.id || null, pages, reusables, readOnly, globalStyles, collapsed, toggleCollapsed, drawTool, setDrawTool }), [site?.id, pages, reusables, readOnly, globalStyles, collapsed, toggleCollapsed, drawTool])
+  const frozenEnv = useMemo(
+    () => ({ site, pageId, pages, uid: user?.uid || '', list: frozen, readOnly, synced: frozenSync.synced, quiet: frozenSync.quiet }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [site?.id, pageId, pages, user?.uid, frozen, readOnly],
+  )
 
   return (
     <EditorEnvContext.Provider value={env}>
+      <FrozenContext.Provider value={frozenEnv}>
       <CanvasCssContext.Provider value={siteCss}>
         <div className="lps-editor">
           <Puck
             config={config}
             data={initial}
             metadata={metadata}
-            onChange={autosave.onChangeData}
-            onAction={(action) => actionHandler.current?.(action)}
+            onChange={frozenSync.onData}
+            onAction={(action, state, prev) => (frozenSync.onAction(action, state, prev), actionHandler.current?.(action))}
             iframe={IFRAME}
             viewports={VIEWPORTS}
             permissions={readOnly ? READ_ONLY_PERMISSIONS : undefined}
             overrides={OVERRIDES}
           >
-            <EditorLayout mode={mode} autosave={autosave} actionHandler={actionHandler} />
+            <EditorLayout mode={mode} autosave={autosave} actionHandler={actionHandler} puckApi={puckApi} />
           </Puck>
         </div>
       </CanvasCssContext.Provider>
+      </FrozenContext.Provider>
     </EditorEnvContext.Provider>
   )
 }
@@ -222,9 +247,9 @@ function IframeStyles({ document: doc, children }: { document?: Document; childr
   return <>{children}</>
 }
 
-type Panel = 'add' | 'layers' | 'pages' | 'fonts' | 'reusable' | 'assets' | 'history'
+type Panel = 'add' | 'elements' | 'ai' | 'draw' | 'layers' | 'pages' | 'fonts' | 'reusable' | 'assets' | 'history'
 
-function EditorLayout({ mode, autosave, actionHandler }: { mode: Mode; autosave: ReturnType<typeof useAutosave>; actionHandler: React.MutableRefObject<ActionHandler | null> }) {
+function EditorLayout({ mode, autosave, actionHandler, puckApi }: { mode: Mode; autosave: ReturnType<typeof useAutosave>; actionHandler: React.MutableRefObject<ActionHandler | null>; puckApi: React.MutableRefObject<(() => any) | null> }) {
   const nav = useNavigate()
   const { can } = useAuth()
   const [panel, setPanel] = useState<Panel>('add')
@@ -234,6 +259,16 @@ function EditorLayout({ mode, autosave, actionHandler }: { mode: Mode; autosave:
   const dispatch = usePuck((s) => s.dispatch)
   const history = usePuck((s) => s.history)
   const selected = usePuck((s) => s.selectedItem) as PuckItem | null
+  const getPuck = useGetPuck()
+  // Canvas → editor bridge (drawings) and drag-from-panel inserts.
+  useEffect(() => {
+    puckApi.current = getPuck as any
+    actionHandler.current = (action) => handleArmedInsert(action, getPuck as any)
+    return () => {
+      puckApi.current = null
+      actionHandler.current = null
+    }
+  }, [getPuck, puckApi, actionHandler])
 
   useEffect(() => {
     dispatch({ type: 'setUi', ui: (prev) => ({ viewports: { ...prev.viewports, current: { width: VIEWPORT_WIDTHS[device], height: 'auto' } } }) })
@@ -269,6 +304,9 @@ function EditorLayout({ mode, autosave, actionHandler }: { mode: Mode; autosave:
 
   const PANELS: [Panel, typeof Blocks, string][] = [
     ['add', Blocks, 'Add'],
+    ['elements', Shapes, 'Elements'],
+    ...(mode.kind === 'page' ? ([['ai', Sparkles, 'AI']] as [Panel, typeof Blocks, string][]) : []),
+    ['draw', PenTool, 'Draw'],
     ['layers', Layers, 'Layers'],
     ...(mode.kind === 'page' ? ([['pages', FileText, 'Pages']] as [Panel, typeof Blocks, string][]) : []),
     ['fonts', Type, 'Fonts'],
@@ -340,11 +378,14 @@ function EditorLayout({ mode, autosave, actionHandler }: { mode: Mode; autosave:
               <Puck.Components />
             </div>
           )}
+          {panel === 'elements' && <ElementsPanel />}
+          {panel === 'ai' && mode.kind === 'page' && <AiPanel site={mode.site} pageId={mode.page.id} pageName={mode.page.name} />}
+          {panel === 'draw' && <DrawPanel />}
           {panel === 'layers' && <LayersPanel />}
           {panel === 'pages' && mode.kind === 'page' && <PagesPanel mode={mode} flush={autosave.flush} />}
           {panel === 'reusable' && <ReusablePanel mode={mode} />}
           {panel === 'fonts' && <FontsPanel mode={mode} />}
-          {panel === 'assets' && <AssetsPanel actionHandler={actionHandler} />}
+          {panel === 'assets' && <AssetsPanel />}
           {panel === 'history' && mode.kind === 'page' && <HistoryPanel page={mode.page} flush={autosave.flush} />}
         </aside>
         {/* Canvas */}
@@ -363,6 +404,7 @@ function EditorLayout({ mode, autosave, actionHandler }: { mode: Mode; autosave:
           </div>
           {selected ? (
             <div className="lps-fields">
+              {selected.props?._frozen && <FrozenBox fid={selected.props._frozen} />}
               <Puck.Fields />
             </div>
           ) : (
@@ -496,6 +538,7 @@ function PagesPanel({ mode, flush }: { mode: Extract<Mode, { kind: 'page' }>; fl
           </Button>
         </form>
       )}
+      <FrozenList />
     </div>
   )
 }
@@ -508,14 +551,46 @@ function SelectedActions({ item }: { item: PuckItem }) {
   const { workspaceId } = useAuth()
   const { readOnly } = useEditorEnv()
   const { collapsed, toggleCollapsed } = useEditorEnv()
+  const frozenEnv = useFrozen()
+  const frozenActions = useFrozenActions()
+  const getPuck = useGetPuck()
   const collapsible = slotNames(config, item.type).length > 0
   if (readOnly || item.type === 'ReusableRef')
     return collapsible ? <CollapseButton id={item.props.id} collapsed={collapsed.has(item.props.id)} onToggle={toggleCollapsed} /> : null
+  const label = item.props._label || (config.components as any)[item.type]?.label || item.type
+  const group = () => {
+    const puck = getPuck()
+    const out = groupItems(config, puck.appState.data, [item.props.id])
+    if ('error' in out) return toast.message(out.error)
+    puck.dispatch({ type: 'setData', data: out.data })
+    toast.success('Grouped', { description: 'Drag more items into the group, or Shift-click items in Layers to group several at once.' })
+  }
+  const unGroup = () => {
+    const puck = getPuck()
+    const next = ungroup(config, puck.appState.data, item.props.id)
+    if (next) puck.dispatch({ type: 'setData', data: next })
+  }
   return (
     <span className="flex items-center gap-0.5">
     {collapsible && <CollapseButton id={item.props.id} collapsed={collapsed.has(item.props.id)} onToggle={toggleCollapsed} />}
+    {item.type === 'Group' ? (
+      <Button size="icon-sm" variant="ghost" title="Ungroup" aria-label="Ungroup" onClick={unGroup}>
+        <Ungroup />
+      </Button>
+    ) : (
+      !item.props._frozen && (
+        <Button size="icon-sm" variant="ghost" title="Group (wrap in a Group)" aria-label="Group" onClick={group}>
+          <Group />
+        </Button>
+      )
+    )}
+    {frozenEnv?.site && !item.props._frozen && (
+      <Button size="icon-sm" variant="ghost" title="Freeze across all pages" aria-label="Freeze across all pages" onClick={() => frozenActions.freeze(item, label)}>
+        <Snowflake />
+      </Button>
+    )}
     <Button
-      size="xs"
+      size="icon-sm"
       variant="ghost"
       title="Save as reusable component"
       onClick={async () => {
@@ -529,7 +604,7 @@ function SelectedActions({ item }: { item: PuckItem }) {
         }
       }}
     >
-      <Package /> Save reusable
+      <Package />
     </Button>
     </span>
   )
@@ -576,33 +651,14 @@ function ReusablePanel({ mode }: { mode: Mode }) {
   )
 }
 
-function AssetsPanel({ actionHandler }: { actionHandler: React.MutableRefObject<ActionHandler | null> }) {
+function AssetsPanel() {
   const { workspaceId } = useAuth()
   const { websiteId, readOnly } = useEditorEnv()
   const [assets, setAssets] = useState<Asset[]>([])
   const dispatch = usePuck((s) => s.dispatch)
   const selected = usePuck((s) => s.selectedItem) as PuckItem | null
   const getSelectorForId = usePuck((s) => s.getSelectorForId)
-  const getPuck = useGetPuck()
   useEffect(() => (workspaceId ? subscribeAssets(workspaceId, setAssets) : undefined), [workspaceId])
-
-  // When an asset dragged from this panel lands on the canvas, Puck inserts a blank Image; fill it in.
-  useEffect(() => {
-    actionHandler.current = (action) => {
-      if (action.type !== 'insert' || action.componentType !== 'Image' || !pendingAsset) return
-      const asset = pendingAsset
-      pendingAsset = null
-      setTimeout(() => {
-        const puck = getPuck()
-        const item = puck.getItemBySelector({ index: action.destinationIndex, zone: action.destinationZone }) as PuckItem | undefined
-        if (!item || item.type !== 'Image') return
-        puck.dispatch({ type: 'replace', destinationIndex: action.destinationIndex, destinationZone: action.destinationZone, data: { ...item, props: { ...item.props, src: assetToValue(asset), alt: item.props.alt || '' } } as any })
-      })
-    }
-    return () => {
-      actionHandler.current = null
-    }
-  }, [actionHandler, getPuck])
 
   const images = assets.filter((a) => a.category === 'image' && (a.websiteId === websiteId || a.websiteId === null))
   const use = (a: Asset) => {
@@ -612,11 +668,8 @@ function AssetsPanel({ actionHandler }: { actionHandler: React.MutableRefObject<
     }
     insertAtEnd(dispatch, { type: 'Image', props: { id: puckId('Image'), src: assetToValue(a), alt: '', caption: '', aspect: 'auto', fit: 'cover', position: 'center', style: {} } })
   }
-  const arm = (a: Asset) => {
-    pendingAsset = a
-    const clear = () => setTimeout(() => (pendingAsset = pendingAsset === a ? null : pendingAsset), 400)
-    window.addEventListener('pointerup', clear, { once: true, capture: true })
-  }
+  // Dragging an asset onto the canvas inserts an Image; the armed props fill it in.
+  const arm = (a: Asset) => armInsert('Image', { src: assetToValue(a), alt: '' })
   return (
     <FileDropZone websiteId={websiteId} className="min-h-full p-2">
       {!readOnly && (
@@ -630,11 +683,11 @@ function AssetsPanel({ actionHandler }: { actionHandler: React.MutableRefObject<
       {images.length === 0 && <p className="rounded-lg border border-dashed border-border p-4 text-center text-[12px] text-muted">No images yet. Drop files here or click Upload.</p>}
       <Drawer direction="horizontal">
         <div className="grid grid-cols-2 gap-1.5">
-          {images.map((a, i) => (
+          {images.map((a) => (
             <div key={a.id} onPointerDownCapture={() => !readOnly && arm(a)}>
-              <Drawer.Item name="Image" id={`asset-${a.id}`} index={i} isDragDisabled={readOnly}>
+              <Drawer.Item name="Image" id={`asset-${a.id}`} isDragDisabled={readOnly}>
                 {() => (
-                  <button type="button" disabled={readOnly} onClick={() => ((pendingAsset = null), use(a))} title={`${a.name} — drag onto the page or click to add`} className="block aspect-square w-full overflow-hidden rounded-md border border-border hover:border-primary cursor-grab active:cursor-grabbing">
+                  <button type="button" disabled={readOnly} onClick={() => use(a)} title={`${a.name} — drag onto the page or click to add`} className="block aspect-square w-full overflow-hidden rounded-md border border-border hover:border-primary cursor-grab active:cursor-grabbing">
                     <AssetThumb asset={a} />
                   </button>
                 )}
@@ -788,7 +841,7 @@ function HistoryPanel({ page, flush }: { page: Page; flush: () => Promise<boolea
                 className="mt-1.5"
                 onClick={async () => {
                   if (!(await confirm({ title: `Restore version ${v.versionNumber}?`, description: 'The current content is replaced in the editor. You can undo this.', confirmLabel: 'Restore' }))) return
-                  dispatch({ type: 'setData', data: parseContent(v.contentJson) })
+                  dispatch({ type: 'setData', data: withFrozenFromCanvas(getData, parseContent(v.contentJson)) })
                   toast.success(`Restored v${v.versionNumber}`)
                 }}
               >
@@ -800,4 +853,16 @@ function HistoryPanel({ page, flush }: { page: Page; flush: () => Promise<boolea
       )}
     </div>
   )
+}
+
+/** Keep the frozen items currently on the canvas when restoring a saved version. */
+function withFrozenFromCanvas(current: Data, restored: Data): Data {
+  const items = (current.content as PuckItem[]) || []
+  const top: PuckItem[] = []
+  let i = 0
+  while (i < items.length && items[i].props?._frozen) top.push(items[i++])
+  const bottom: PuckItem[] = []
+  let j = items.length - 1
+  while (j >= i && items[j].props?._frozen) bottom.unshift(items[j--])
+  return { ...restored, content: [...top, ...((restored.content as PuckItem[]) || []), ...bottom] as any }
 }

@@ -4,6 +4,9 @@ export interface Env {
   BUCKET?: R2Bucket
   FORM_LIMITER?: RateLimit
   PASSWORD_LIMITER?: RateLimit
+  AI_LIMITER?: RateLimit
+  /** OpenRouter key for the AI page agent (free models only). */
+  OPENROUTER_API_KEY?: string
   FIREBASE_PROJECT_ID: string
   ALLOWED_ORIGINS: string
   API_HOST: string

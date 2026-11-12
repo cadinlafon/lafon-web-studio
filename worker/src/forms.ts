@@ -53,7 +53,9 @@ export async function handleFormSubmit(req: Request, env: Env, ctx: ExecutionCon
     if (value && f.type === 'email' && !EMAIL_RE.test(value)) errors.push(`${f.label} must be a valid email address.`)
     if (value && f.type === 'number' && !/^-?\d+(\.\d+)?$/.test(value)) errors.push(`${f.label} must be a number.`)
     if (value && f.type === 'url' && !/^https?:\/\/\S+$/.test(value)) errors.push(`${f.label} must be a URL starting with http(s)://`)
-    if (value && f.type === 'select') {
+    if (value && f.type === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) errors.push(`${f.label} must be a date.`)
+    if (value && f.type === 'time' && !/^\d{2}:\d{2}(:\d{2})?$/.test(value)) errors.push(`${f.label} must be a time.`)
+    if (value && (f.type === 'select' || f.type === 'radio')) {
       const opts = String(f.options || '').split('\n').map((o) => o.trim()).filter(Boolean)
       if (!opts.includes(value)) errors.push(`${f.label} has an invalid choice.`)
     }

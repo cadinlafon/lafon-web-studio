@@ -163,10 +163,13 @@ export type PublishingJob = {
 export type FormFieldDef = {
   name: string
   label: string
-  type: 'text' | 'email' | 'tel' | 'textarea' | 'select' | 'checkbox' | 'number' | 'url'
+  type: 'text' | 'email' | 'tel' | 'textarea' | 'select' | 'checkbox' | 'number' | 'url' | 'radio' | 'date' | 'time'
   required?: boolean
   placeholder?: string
   options?: string
+  /** Custom forms: half-width field and helper text. */
+  half?: boolean
+  help?: string
 }
 
 export type FormSubmission = {
@@ -228,4 +231,8 @@ export type BlockContext = {
   toggleCollapsed?: (id: string) => void
   /** Editor only: ref callback that makes an element inside a component clickable on the canvas. */
   interactive?: (el: HTMLElement | null) => void | (() => void)
+  /** Editor only: update a component's props from inside the canvas (drawings). */
+  updateProps?: (id: string, patch: Record<string, unknown>) => void
+  /** Editor only: the active drawing tool, when the Draw panel is open. */
+  drawTool?: { tool: 'pen' | 'marker' | 'highlighter' | 'eraser'; color: string; size: number } | null
 }

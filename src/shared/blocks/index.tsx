@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { ComponentConfig, Config } from '@puckeditor/core'
-import type { ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { sanitizeRichText, safeUrl, videoEmbedUrl, cssClassId } from '../sanitize'
 import { styleClass, styleCss, type ResponsiveStyle } from '../style'
 import type { BlockContext, FormFieldDef, LinkValue } from '../types'
@@ -145,15 +145,15 @@ function Section({ id, style, anchor, className, children, as: Tag = 'section', 
 type AnyComp = ComponentConfig<any>
 
 export const CATEGORIES = {
-  layout: { title: 'Layout', components: ['Section', 'Container', 'Columns', 'Grid', 'Spacer', 'Divider'] },
+  layout: { title: 'Layout', components: ['Section', 'Container', 'Group', 'Columns', 'Grid', 'Spacer', 'Divider'] },
   basic: { title: 'Basic', components: ['Heading', 'Paragraph', 'RichText', 'Button', 'List', 'Icon'] },
-  media: { title: 'Media', components: ['Image', 'Gallery', 'Video'] },
+  media: { title: 'Media', components: ['Image', 'Gallery', 'Video', 'Graphic', 'Drawing'] },
   embeds: { title: 'Embeds', components: ['Embed', ...EMBED_PROVIDERS.filter((p) => p.kind !== 'custom').map((p) => embedComponentName(p.kind))] },
   sections: {
     title: 'Sections',
     components: ['Header', 'NavigationBar', 'Hero', 'Features', 'CallToAction', 'Testimonials', 'Pricing', 'Faq', 'Stats', 'Logos', 'SocialLinks', 'Footer'],
   },
-  forms: { title: 'Forms', components: ['ContactForm', 'SignupForm'] },
+  forms: { title: 'Forms & pop-ups', components: ['Form', 'ContactForm', 'SignupForm', 'Popup'] },
   advanced: { title: 'Advanced', components: ['CustomHtml', 'ReusableRef'] },
 }
 
@@ -218,6 +218,170 @@ function EmbedView({ id, kind, code, height, title, style, puck }: any) {
     </>
   )
 }
+
+
+/* ------------------------------------------------------------------ graphics, drawings, pop-ups */
+
+const COLOR_RE = /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\)|hsla?\([\d\s.,%deg]+\)|[a-z]{3,20})$/i
+export const safeColor = (c: unknown, fallback = 'currentColor') => (typeof c === 'string' && COLOR_RE.test(c.trim()) ? c.trim() : fallback)
+
+/** An SVG as an <img> data URI: browsers never run scripts inside SVG images, so pasted art stays inert. */
+export function svgDataUri(svg: unknown, color?: string): string {
+  let s = String(svg || '').trim()
+  if (!/^<svg[\s>]/i.test(s) || s.length > 200_000) return ''
+  if (!/\sxmlns=/.test(s)) s = s.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"')
+  if (color) s = s.replace(/currentColor/g, safeColor(color, '#111111'))
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(s)}`
+}
+
+export type Stroke = { d: string; c: string; w: number; o?: number }
+const PATH_RE = /^[ML][\d\s.,ML-]{0,20000}$/
+export const cleanStrokes = (v: unknown): Stroke[] =>
+  (Array.isArray(v) ? v : [])
+    .filter((x: any) => x && typeof x.d === 'string' && PATH_RE.test(x.d))
+    .slice(0, 2000)
+    .map((x: any) => ({ d: x.d, c: safeColor(x.c, '#111111'), w: Math.min(80, Math.max(1, Number(x.w) || 4)), o: Math.min(1, Math.max(0.05, Number(x.o) || 1)) }))
+
+const ASPECTS: [string, string][] = [['5/2', 'Wide banner'], ['2/1', '2:1'], ['16/9', '16:9'], ['4/3', '4:3'], ['1/1', 'Square'], ['3/4', 'Portrait']]
+const aspectHeight = (a: string) => {
+  const [w, h] = String(a || '2/1').split('/').map(Number)
+  return w > 0 && h > 0 ? Math.round((1000 * h) / w) : 500
+}
+
+function DrawingView({ id, strokes, aspect, background, style, puck }: any) {
+  const ctx = getCtx(puck)
+  const vh = aspectHeight(aspect)
+  const list = cleanStrokes(strokes)
+  const tool = ctx.mode === 'edit' ? ctx.drawTool : null
+  const [live, setLive] = useState<Stroke | null>(null)
+  const pts = useRef<number[][]>([])
+  const svgRef = useRef<any>(null)
+  const point = (e: React.PointerEvent) => {
+    const r = svgRef.current.getBoundingClientRect()
+    return [Math.round(((e.clientX - r.left) / r.width) * 1000), Math.round(((e.clientY - r.top) / r.height) * vh)]
+  }
+  const toD = (p: number[][]) => p.map((q, i) => `${i ? 'L' : 'M'}${q[0]} ${q[1]}`).join(' ')
+  const erase = (p: number[]) => {
+    const keep = list.filter((st) => {
+      const nums = st.d.match(/-?\d+(\.\d+)?/g)?.map(Number) || []
+      for (let i = 0; i + 1 < nums.length; i += 2) if (Math.hypot(nums[i] - p[0], nums[i + 1] - p[1]) < 14 + st.w) return false
+      return true
+    })
+    if (keep.length !== list.length) ctx.updateProps?.(id, { strokes: keep })
+  }
+  const commit = () => {
+    const p = pts.current
+    pts.current = []
+    if (live && p.length) ctx.updateProps?.(id, { strokes: [...list, { ...live, d: toD(p.length === 1 ? [p[0], [p[0][0] + 1, p[0][1]]] : p) }] })
+    setLive(null)
+  }
+  const handlers = tool
+    ? {
+        onPointerDown: (e: React.PointerEvent) => {
+          e.preventDefault()
+          e.stopPropagation()
+          ;(e.target as any).setPointerCapture?.(e.pointerId)
+          const p = point(e)
+          if (tool.tool === 'eraser') return erase(p)
+          pts.current = [p]
+          const w = tool.tool === 'highlighter' ? tool.size * 4 : tool.tool === 'marker' ? tool.size * 2 : tool.size
+          setLive({ d: toD(pts.current), c: tool.color, w, o: tool.tool === 'highlighter' ? 0.35 : 1 })
+        },
+        onPointerMove: (e: React.PointerEvent) => {
+          if (tool.tool === 'eraser') return e.buttons === 1 && erase(point(e))
+          if (!live) return
+          const p = point(e)
+          const last = pts.current[pts.current.length - 1]
+          if (Math.hypot(p[0] - last[0], p[1] - last[1]) < 2) return
+          pts.current.push(p)
+          setLive({ ...live, d: toD(pts.current) })
+        },
+        onPointerUp: () => commit(),
+        onPointerCancel: () => commit(),
+        onLostPointerCapture: () => commit(),
+        onPointerLeave: () => commit(),
+      }
+    : {}
+  const shown = live ? [...list, live] : list
+  return (
+    <>
+      <Css id={id} style={style} />
+      <div className={cx('lps-drawing', styleClass(id), tool && 'lps-drawing-active')} style={{ background: background ? safeColor(background, 'transparent') : undefined }}>
+        <svg
+          ref={(el) => {
+            svgRef.current = el
+            if (tool && el) ctx.interactive?.(el as unknown as HTMLElement)
+          }}
+          viewBox={`0 0 1000 ${vh}`}
+          role="img"
+          aria-label="Drawing"
+          style={{ cursor: tool ? (tool.tool === 'eraser' ? 'cell' : 'crosshair') : undefined, touchAction: tool ? 'none' : undefined }}
+          {...handlers}
+        >
+          {shown.map((st, i) => (
+            <path key={i} d={st.d} fill="none" stroke={st.c} strokeWidth={st.w} strokeOpacity={st.o} strokeLinecap="round" strokeLinejoin="round" />
+          ))}
+        </svg>
+        {ctx.mode === 'edit' && !list.length && !live && <div className="lps-drawing-hint">{tool ? 'Draw here' : 'Open the Draw panel to sketch here'}</div>}
+      </div>
+    </>
+  )
+}
+
+const POPUP_SCRIPT = `(function(s){var el=s.previousElementSibling;if(!el)return;var id=el.getAttribute('data-name')||'',t=el.getAttribute('data-trigger'),f=el.getAttribute('data-freq'),k='lps-popup-'+id;
+function seen(){try{return f==='once'?localStorage.getItem(k):f==='session'?sessionStorage.getItem(k):null}catch(e){return null}}
+function mark(){try{if(f==='once')localStorage.setItem(k,'1');if(f==='session')sessionStorage.setItem(k,'1')}catch(e){}}
+function open(force){if(!force&&seen())return;el.hidden=false;setTimeout(function(){el.classList.add('lps-open')},16);mark();var b=el.querySelector('input,textarea,select,button:not(.lps-popup-close),a');if(b)setTimeout(function(){b.focus()},60)}
+function close(){el.classList.remove('lps-open');setTimeout(function(){el.hidden=true},200)}
+el.addEventListener('click',function(e){if(e.target.closest('[data-close]'))close()});
+document.addEventListener('keydown',function(e){if(e.key==='Escape'&&!el.hidden)close()});
+document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(a&&id&&(a.getAttribute('href')||'').split('#')[1]===id){e.preventDefault();open(true)}});
+if(t==='delay')setTimeout(open,(parseFloat(el.getAttribute('data-delay'))||5)*1000);
+if(t==='load')open();
+if(t==='scroll'){var p=parseFloat(el.getAttribute('data-scroll'))||50;var h=function(){var d=document.documentElement;if((scrollY+innerHeight)/d.scrollHeight*100>=p){open();removeEventListener('scroll',h)}};addEventListener('scroll',h,{passive:true})}
+if(t==='exit'){var x=function(e){if(!e.relatedTarget&&e.clientY<12){open();document.removeEventListener('mouseout',x)}};document.addEventListener('mouseout',x)}
+var hs=location.hash.slice(1);if(hs&&(hs===id||(hs.indexOf('form-')===0&&el.querySelector('#'+CSS.escape(hs)))))open(true)})(document.currentScript)`
+
+const TRIGGER_LABEL: Record<string, string> = { click: 'when a link to #name is clicked', load: 'as soon as the page loads', delay: 'after a delay', scroll: 'after scrolling', exit: 'when the visitor is about to leave' }
+
+function PopupView({ id, name, trigger, delay, scroll, frequency, position, width, showClose, content: Content, style, puck }: any) {
+  const ctx = getCtx(puck)
+  const slug = String(name || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
+  if (ctx.mode === 'edit')
+    return (
+      <div className="lps-popup-edit">
+        <div className="lps-popup-edit-bar">
+          Pop-up{slug ? ` #${slug}` : ''} · opens {TRIGGER_LABEL[trigger] || TRIGGER_LABEL.click}
+          {trigger === 'delay' ? ` (${Number(delay) || 5}s)` : trigger === 'scroll' ? ` (${Number(scroll) || 50}%)` : ''}
+        </div>
+        <Css id={id} style={style} />
+        <div className={cx('lps-popup-box', styleClass(id))} style={{ maxWidth: Number(width) || 520, margin: '0 auto' }}>
+          <Content minEmptyHeight={120} />
+        </div>
+      </div>
+    )
+  return (
+    <>
+      <Css id={id} style={style} />
+      <div className={cx('lps-popup', `lps-popup-${['center', 'bottom-right', 'bottom-left', 'top', 'bottom'].includes(position) ? position : 'center'}`)} hidden role="dialog" aria-modal="true" aria-label={slug || 'Pop-up'} data-name={slug} data-trigger={trigger || 'click'} data-delay={Number(delay) || 5} data-scroll={Number(scroll) || 50} data-freq={frequency || 'session'}>
+        <div className="lps-popup-backdrop" data-close="" />
+        <div className={cx('lps-popup-box', styleClass(id))} style={{ maxWidth: Number(width) || 520 }}>
+          {showClose !== false && (
+            <button type="button" className="lps-popup-close" data-close="" aria-label="Close">
+              ×
+            </button>
+          )}
+          <Content />
+        </div>
+      </div>
+      <script dangerouslySetInnerHTML={{ __html: POPUP_SCRIPT }} />
+    </>
+  )
+}
+
+const FORM_FIELD_TYPES: [string, string][] = [
+  ['text', 'Short text'], ['email', 'Email'], ['tel', 'Phone'], ['textarea', 'Long text'], ['select', 'Dropdown'], ['radio', 'Multiple choice'], ['checkbox', 'Checkbox'], ['number', 'Number'], ['date', 'Date'], ['time', 'Time'], ['url', 'Website / URL'],
+]
 
 export function createConfig(renderers: FieldRenderers = {}): Config {
   const f = makeFields(renderers)
@@ -524,6 +688,155 @@ export function createConfig(renderers: FieldRenderers = {}): Config {
               )}
             </div>
           </>
+        )
+      },
+    },
+
+    /* ---------------------------------------------------------- groups & graphics */
+    Group: {
+      label: 'Group',
+      fields: {
+        items: f.slot(),
+        direction: f.radio('Direction', [['column', 'Stacked'], ['row', 'Side by side']]),
+        gap: f.select('Spacing', [['0', 'None'], ['8px', 'Small'], ['16px', 'Medium'], ['32px', 'Large']]),
+        alignItems: f.select('Align', [['stretch', 'Stretch'], ['flex-start', 'Start'], ['center', 'Center'], ['flex-end', 'End']]),
+        wrap: f.bool('Wrap onto new lines'),
+        style: f.style(),
+      },
+      defaultProps: { items: [], direction: 'column', gap: '16px', alignItems: 'stretch', wrap: true, style: {} },
+      render: ({ id, items: Items, direction, gap, alignItems, wrap, style }) => (
+        <>
+          <Css id={id} style={style} />
+          <Items className={cx('lps-group', styleClass(id))} style={{ display: 'flex', flexDirection: direction === 'row' ? 'row' : 'column', gap: gap || '16px', alignItems, flexWrap: direction === 'row' && wrap ? 'wrap' : undefined }} minEmptyHeight={60} />
+        </>
+      ),
+    },
+    Graphic: {
+      label: 'Graphic',
+      fields: {
+        svg: f.textarea('SVG'),
+        color: f.color('Color'),
+        size: f.number('Width (px)', 8, 2000, 1),
+        align: f.radio('Align', [['left', 'Left'], ['center', 'Center'], ['right', 'Right']]),
+        rotate: f.number('Rotate (°)', -360, 360, 1),
+        flip: f.bool('Flip horizontally'),
+        opacity: f.number('Opacity (0–1)', 0, 1, 0.05),
+        alt: f.text('Alt text (blank = decorative)'),
+        link: f.link('Link (optional)'),
+        style: f.style(),
+      },
+      defaultProps: { svg: '<svg viewBox="0 0 100 100"><rect width="100" height="100" rx="12" fill="currentColor"/></svg>', color: '#7c3aed', size: 120, align: 'center', rotate: 0, flip: false, opacity: 1, alt: '', link: null, style: {} },
+      render: ({ id, svg, color, size, align, rotate, flip, opacity, alt, link, style, puck }) => {
+        const ctx = getCtx(puck)
+        const src = svgDataUri(svg, color)
+        const img = src ? (
+          <img src={src} alt={alt || ''} width={Number(size) || 120} style={{ width: Number(size) || 120, maxWidth: '100%', height: 'auto', transform: `${rotate ? `rotate(${Number(rotate)}deg)` : ''}${flip ? ' scaleX(-1)' : ''}` || undefined, opacity: opacity === undefined || opacity === '' ? undefined : Number(opacity) }} loading="lazy" />
+        ) : (
+          <div className="lps-placeholder">Paste an SVG or pick an element</div>
+        )
+        const href = link ? ctx.resolveLink(link) : ''
+        return (
+          <>
+            <Css id={id} style={style} />
+            <div className={cx('lps-graphic', styleClass(id))} style={{ textAlign: align || 'center' }}>
+              {href ? <a href={href}>{img}</a> : img}
+            </div>
+          </>
+        )
+      },
+    },
+    Drawing: {
+      label: 'Drawing',
+      fields: {
+        aspect: f.select('Shape', ASPECTS),
+        background: f.color('Background'),
+        style: f.style(),
+      },
+      defaultProps: { strokes: [], aspect: '2/1', background: '', style: {} },
+      render: (props: any) => <DrawingView {...props} />,
+    },
+    Popup: {
+      label: 'Pop-up',
+      fields: {
+        content: f.slot(),
+        name: f.text('Pop-up name (links to #name open it)'),
+        trigger: f.select('Open', [['click', 'When a button/link to #name is clicked'], ['delay', 'After a delay'], ['load', 'Right away'], ['scroll', 'After scrolling down'], ['exit', 'When leaving (exit intent)']]),
+        delay: f.number('Delay (seconds)', 0, 120, 1),
+        scroll: f.number('Scroll depth (%)', 5, 100, 5),
+        frequency: f.radio('Show', [['always', 'Every time'], ['session', 'Once per visit'], ['once', 'Only once']]),
+        position: f.select('Position', [['center', 'Center'], ['bottom-right', 'Bottom right'], ['bottom-left', 'Bottom left'], ['top', 'Top bar'], ['bottom', 'Bottom bar']]),
+        width: f.number('Max width (px)', 240, 1200, 10),
+        showClose: f.bool('Show close button'),
+        style: f.style(),
+      },
+      defaultProps: {
+        content: [],
+        name: 'newsletter',
+        trigger: 'delay',
+        delay: 5,
+        scroll: 50,
+        frequency: 'session',
+        position: 'center',
+        width: 520,
+        showClose: true,
+        style: { base: { backgroundColor: '#ffffff', paddingTop: '32px', paddingBottom: '32px', paddingLeft: '32px', paddingRight: '32px', borderRadius: '16px' } },
+      },
+      render: (props: any) => <PopupView {...props} />,
+    },
+    Form: {
+      label: 'Custom form',
+      fields: {
+        title: f.text('Title', true),
+        subtitle: f.textarea('Subtitle', true),
+        formName: f.text('Form name (shown in submissions)'),
+        fields: {
+          type: 'array',
+          label: 'Fields',
+          arrayFields: {
+            label: f.text('Label'),
+            name: f.text('Field key (letters, numbers, _)'),
+            type: f.select('Type', FORM_FIELD_TYPES),
+            required: f.bool('Required'),
+            half: f.bool('Half width'),
+            placeholder: f.text('Placeholder'),
+            options: f.textarea('Choices (one per line)'),
+            help: f.text('Help text'),
+          },
+          defaultItemProps: { label: 'New field', name: '', type: 'text', required: false, half: false, placeholder: '', options: '', help: '' },
+          getItemSummary: (i: any) => `${i?.label || 'Field'} · ${FORM_FIELD_TYPES.find((t) => t[0] === i?.type)?.[1] || 'Text'}`,
+        } as any,
+        submitLabel: f.text('Submit button'),
+        buttonAlign: f.radio('Button', [['left', 'Left'], ['center', 'Center'], ['full', 'Full width']]),
+        successMessage: f.textarea('Success message'),
+        anchor: f.text('Anchor ID'),
+        style: f.style(),
+      },
+      defaultProps: {
+        title: 'Request a quote',
+        subtitle: 'Tell us a little about your project.',
+        formName: 'Quote request',
+        fields: [
+          { label: 'First name', name: 'first_name', type: 'text', required: true, half: true },
+          { label: 'Last name', name: 'last_name', type: 'text', required: false, half: true },
+          { label: 'Email', name: 'email', type: 'email', required: true, half: true },
+          { label: 'Phone', name: 'phone', type: 'tel', required: false, half: true },
+          { label: 'Service', name: 'service', type: 'select', required: true, options: 'Design\nDevelopment\nSomething else' },
+          { label: 'Budget', name: 'budget', type: 'radio', required: false, options: 'Under $1k\n$1k–$5k\n$5k+' },
+          { label: 'Details', name: 'details', type: 'textarea', required: false },
+        ],
+        submitLabel: 'Send request',
+        buttonAlign: 'full',
+        successMessage: 'Thanks! We’ll be in touch soon.',
+        anchor: '',
+        style: {},
+      },
+      render: ({ id, title, subtitle, fields, submitLabel, buttonAlign, successMessage, anchor, style, puck }) => {
+        const ctx = getCtx(puck)
+        return (
+          <Section id={id} style={style} anchor={anchor || undefined}>
+            {(!isBlank(title) || !isBlank(subtitle)) && <SectionHead title={title} subtitle={subtitle} />}
+            <FormBody ctx={ctx} id={id} fields={normalizeFormFields(fields)} submitLabel={submitLabel} successMessage={successMessage} grid buttonAlign={buttonAlign} />
+          </Section>
         )
       },
     },
@@ -1239,10 +1552,17 @@ export function createConfig(renderers: FieldRenderers = {}): Config {
         if (ctx.mode !== 'edit') return <></>
         return <div className="lps-edit-hidden">{render(props)}</div>
       }
+      if (ectx.mode === 'edit' && props._frozen)
+        return (
+          <div className="lps-edit-frozen">
+            <span className="lps-edit-frozen-tag">❄ On every page</span>
+            {render(props)}
+          </div>
+        )
       return render(props)
     }
     comp.resolvePermissions = (data: any, { permissions }: any) =>
-      data?.props?._locked ? { ...permissions, drag: false, delete: false, edit: false, duplicate: true } : permissions
+      data?.props?._locked ? { ...permissions, drag: false, delete: false, edit: false, duplicate: true } : data?.props?._frozen ? { ...permissions, drag: false } : permissions
     comp.label = comp.label || name
   }
 
@@ -1274,7 +1594,7 @@ export function normalizeFormFields(fields: any[]): FormFieldDef[] {
       .slice(0, 40) || `field_${i + 1}`
     while (seen.has(name)) name = `${name}_${i + 1}`
     seen.add(name)
-    return { name, label: String(fd?.label || name), type: fd?.type || 'text', required: !!fd?.required, placeholder: fd?.placeholder || '', options: fd?.options || '' }
+    return { name, label: String(fd?.label || name), type: fd?.type || 'text', required: !!fd?.required, placeholder: fd?.placeholder || '', options: fd?.options || '', half: !!fd?.half, help: fd?.help ? String(fd.help).slice(0, 300) : '' }
   })
 }
 
@@ -1285,12 +1605,12 @@ export function signupFields(collectName: boolean, placeholder?: string): FormFi
   ]
 }
 
-function FormBody({ ctx, id, fields, submitLabel, successMessage, inline }: { ctx: BlockContext; id: string; fields: FormFieldDef[]; submitLabel: ReactNode; successMessage: ReactNode; inline?: boolean }) {
+function FormBody({ ctx, id, fields, submitLabel, successMessage, inline, grid, buttonAlign }: { ctx: BlockContext; id: string; fields: FormFieldDef[]; submitLabel: ReactNode; successMessage: ReactNode; inline?: boolean; grid?: boolean; buttonAlign?: string }) {
   const cid = cssClassId(id)
   const live = ctx.mode === 'publish'
   return (
     <div className="lps-form-wrap" id={`form-${cid}`}>
-      <form className={cx('lps-form', inline && 'lps-form-inline')} method="post" action={live ? ctx.formAction(id) : undefined} noValidate={!live}>
+      <form className={cx('lps-form', inline && 'lps-form-inline', grid && 'lps-form-grid', buttonAlign && `lps-btn-${buttonAlign}`)} method="post" action={live ? ctx.formAction(id) : undefined} noValidate={!live}>
         {fields.map((fd) => {
           const fid = `${cid}-${fd.name}`
           const label = (
@@ -1299,15 +1619,35 @@ function FormBody({ ctx, id, fields, submitLabel, successMessage, inline }: { ct
               {fd.required && <span className="lps-req"> *</span>}
             </label>
           )
+          const opts = String(fd.options || '')
+            .split('\n')
+            .map((o) => o.trim())
+            .filter(Boolean)
+          const help = fd.help ? <small className="lps-help">{fd.help}</small> : null
+          if (fd.type === 'radio')
+            return (
+              <fieldset className={cx('lps-field lps-radios', fd.half && 'lps-half')} key={fd.name}>
+                <legend>
+                  {fd.label}
+                  {fd.required && <span className="lps-req"> *</span>}
+                </legend>
+                {opts.map((o, i) => (
+                  <label key={o} className="lps-check">
+                    <input type="radio" name={fd.name} value={o} required={fd.required && i === 0} /> {o}
+                  </label>
+                ))}
+                {help}
+              </fieldset>
+            )
           if (fd.type === 'checkbox')
             return (
-              <div className="lps-field lps-check" key={fd.name}>
+              <div className={cx('lps-field lps-check', fd.half && 'lps-half')} key={fd.name}>
                 <input id={fid} type="checkbox" name={fd.name} value="yes" required={fd.required} />
                 {label}
               </div>
             )
           return (
-            <div className="lps-field" key={fd.name}>
+            <div className={cx('lps-field', fd.half && 'lps-half')} key={fd.name}>
               {inline && fd.type === 'email' ? <label htmlFor={fid} className="lps-sr">{fd.label}</label> : label}
               {fd.type === 'textarea' ? (
                 <textarea id={fid} name={fd.name} required={fd.required} placeholder={fd.placeholder} maxLength={5000} />
@@ -1329,6 +1669,7 @@ function FormBody({ ctx, id, fields, submitLabel, successMessage, inline }: { ct
               ) : (
                 <input id={fid} type={fd.type} name={fd.name} required={fd.required} placeholder={fd.placeholder} maxLength={500} autoComplete={fd.type === 'email' ? 'email' : fd.name === 'name' ? 'name' : undefined} />
               )}
+              {help}
             </div>
           )
         })}

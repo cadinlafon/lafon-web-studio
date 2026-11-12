@@ -10,10 +10,11 @@ import { Dropdown, DropdownContent, DropdownItem, DropdownSeparator, DropdownTri
 import { Field, Input, NativeSelect, Textarea } from '@/components/ui/input'
 import { api } from '@/lib/api'
 import { cn, errorMessage, timeAgo } from '@/lib/utils'
-import { createWebsite, deleteWebsiteData, duplicateWebsite, getPage, listPages, sortPages, updateWebsite } from '@/services/websites'
+import { createWebsite, deleteWebsiteData, duplicateWebsite, getPage, listFrozen, listPages, sortPages, updateWebsite } from '@/services/websites'
 import { saveTemplate, subscribeReusables, subscribeTemplates, type CustomTemplate } from '@/services/workspace'
 import { createConfig } from '@/shared/blocks'
 import { collectReusableIds, parseContent, renderDocument } from '@/shared/render'
+import { withFrozen, type FrozenItem } from '@/shared/frozen'
 import { VIEWPORT_WIDTHS } from '@/shared/style'
 import { TEMPLATES } from '@/shared/templates'
 import type { Page, ReusableComponent, Website, WebsiteStatus } from '@/shared/types'
@@ -38,8 +39,8 @@ export function siteUrl(site: Website): string | null {
 }
 
 /** Render a page to a standalone HTML string for sandboxed in-app previews. */
-export function previewHtml(site: Website, page: Page, pages: Page[], reusables: ReusableComponent[] = []) {
-  const data = parseContent(page.contentJson)
+export function previewHtml(site: Website, page: Page, pages: Page[], reusables: ReusableComponent[] = [], frozen: FrozenItem[] = []) {
+  const data = withFrozen(parseContent(page.contentJson), frozen, page.id)
   const map: Record<string, { name: string; item: unknown }> = {}
   for (const id of collectReusableIds(headless, data)) {
     const r = reusables.find((x) => x.id === id)
@@ -333,6 +334,7 @@ export function SitePreviewDialog({ site, onClose, initialPageId }: { site: Webs
   const { workspaceId } = useAuth()
   const [pages, setPages] = useState<Page[]>([])
   const [reusables, setReusables] = useState<ReusableComponent[]>([])
+  const [frozen, setFrozen] = useState<FrozenItem[]>([])
   const [pageId, setPageId] = useState<string | undefined>(initialPageId)
   const [device, setDevice] = useState<DeviceKey>('desktop')
   useEffect(() => {
@@ -342,10 +344,11 @@ export function SitePreviewDialog({ site, onClose, initialPageId }: { site: Webs
       setPages(sorted)
       setPageId((cur) => cur || initialPageId || sorted[0]?.id)
     })
+    listFrozen(workspaceId, site.id).then(setFrozen).catch(() => setFrozen([]))
     return subscribeReusables(workspaceId, setReusables)
   }, [site, workspaceId, initialPageId])
   const page = pages.find((p) => p.id === pageId)
-  const html = useMemo(() => (site && page ? previewHtml(site, page, pages, reusables) : ''), [site, page, pages, reusables])
+  const html = useMemo(() => (site && page ? previewHtml(site, page, pages, reusables, frozen) : ''), [site, page, pages, reusables, frozen])
   if (!site) return null
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background">
@@ -369,7 +372,7 @@ export function SitePreviewDialog({ site, onClose, initialPageId }: { site: Webs
       <div className="flex flex-1 justify-center overflow-auto bg-[#0c0c0e] p-4">
         <iframe
           title="Website preview"
-          sandbox="allow-popups"
+          sandbox="allow-popups allow-scripts"
           srcDoc={html}
           className="h-full rounded-lg border border-border bg-white shadow-2xl transition-[width] duration-300"
           style={{ width: device === 'desktop' ? '100%' : VIEWPORT_WIDTHS[device], maxWidth: '100%' }}

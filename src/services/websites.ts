@@ -1,5 +1,5 @@
 import {
-  collection, deleteDoc, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp,
+  collection, deleteDoc, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc,
   updateDoc, where, writeBatch, type DocumentData,
 } from 'firebase/firestore'
 import { db } from '@/lib/firebase'
@@ -7,6 +7,7 @@ import { puckId, shortId, slugify } from '@/lib/utils'
 import { createConfig } from '@/shared/blocks'
 import { cloneWithNewIds, parseContent, type PuckItem } from '@/shared/render'
 import { TEMPLATES } from '@/shared/templates'
+import type { FrozenItem } from '@/shared/frozen'
 import type { Page, PageVersion, Website } from '@/shared/types'
 
 const headlessConfig = createConfig()
@@ -167,7 +168,8 @@ export async function duplicateWebsite(site: Website, uid: string) {
 export async function deleteWebsiteData(site: Website) {
   const pages = await listPages(site.workspaceId, site.id)
   const versions = await getDocs(query(collection(db, 'pageVersions'), where('workspaceId', '==', site.workspaceId), where('websiteId', '==', site.id)))
-  const refs = [...pages.map((p) => doc(db, 'pages', p.id)), ...versions.docs.map((d) => d.ref), doc(db, 'websites', site.id)]
+  const frozen = await getDocs(query(collection(db, 'frozenItems'), where('workspaceId', '==', site.workspaceId), where('websiteId', '==', site.id)))
+  const refs = [...pages.map((p) => doc(db, 'pages', p.id)), ...versions.docs.map((d) => d.ref), ...frozen.docs.map((d) => d.ref), doc(db, 'websites', site.id)]
   for (let i = 0; i < refs.length; i += 400) {
     const batch = writeBatch(db)
     refs.slice(i, i + 400).forEach((r) => batch.delete(r))
@@ -330,3 +332,35 @@ export async function listVersions(page: Pick<Page, 'id' | 'workspaceId'>, max =
 export async function deleteVersion(id: string) {
   await deleteDoc(doc(db, 'pageVersions', id))
 }
+
+/* -------------------------------------------------------------- frozen items */
+
+export function subscribeFrozen(workspaceId: string, websiteId: string, cb: (items: FrozenItem[]) => void) {
+  return onSnapshot(
+    query(collection(db, 'frozenItems'), where('workspaceId', '==', workspaceId), where('websiteId', '==', websiteId)),
+    (snap) => cb(snap.docs.map((d) => withId<FrozenItem>(d)).sort((a, b) => a.order - b.order)),
+    () => cb([]),
+  )
+}
+export async function listFrozen(workspaceId: string, websiteId: string): Promise<FrozenItem[]> {
+  const snap = await getDocs(query(collection(db, 'frozenItems'), where('workspaceId', '==', workspaceId), where('websiteId', '==', websiteId)))
+  return snap.docs.map((d) => withId<FrozenItem>(d)).sort((a, b) => a.order - b.order)
+}
+export async function createFrozen(site: Pick<Website, 'id' | 'workspaceId'>, uid: string, item: PuckItem, name: string, position: 'top' | 'bottom') {
+  const id = shortId()
+  await setDoc(doc(db, 'frozenItems', id), {
+    workspaceId: site.workspaceId,
+    websiteId: site.id,
+    name: name.slice(0, 80) || 'Frozen item',
+    position,
+    itemJson: JSON.stringify(item),
+    excludePageIds: [],
+    order: Date.now(),
+    updatedAt: serverTimestamp(),
+    updatedBy: uid,
+  })
+  return id
+}
+export const updateFrozen = (id: string, patch: Partial<Pick<FrozenItem, 'name' | 'position' | 'itemJson' | 'excludePageIds' | 'order'>>, uid: string) =>
+  updateDoc(doc(db, 'frozenItems', id), { ...patch, updatedAt: serverTimestamp(), updatedBy: uid })
+export const deleteFrozen = (id: string) => deleteDoc(doc(db, 'frozenItems', id))
