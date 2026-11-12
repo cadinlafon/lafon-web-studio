@@ -1,6 +1,7 @@
 import type { Env } from './env'
 import { commit, SERVER_TIME } from './firestore'
 import { escapeHtml, randomId } from './http'
+import { deliverSubmission } from './integrations'
 import type { Manifest } from './storage'
 import type { SiteContext } from './serve'
 
@@ -14,7 +15,7 @@ function errorPage(errors: string[], back: string, status = 400) {
 }
 
 /** Public form endpoint for published sites: rate-limited, honeypot-protected, validated against the published schema. */
-export async function handleFormSubmit(req: Request, env: Env, site: SiteContext, manifest: Manifest): Promise<Response> {
+export async function handleFormSubmit(req: Request, env: Env, ctx: ExecutionContext, site: SiteContext, manifest: Manifest): Promise<Response> {
   if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
   const url = new URL(req.url)
   const formId = decodeURIComponent(site.path.slice('/_forms/'.length)).split('/')[0]
@@ -62,13 +63,17 @@ export async function handleFormSubmit(req: Request, env: Env, site: SiteContext
 
   // Bots that fill the honeypot get the same success response, but the entry is filed as spam.
   const linkSpam = Object.values(data).filter((v) => typeof v === 'string' && /(https?:\/\/|www\.)/i.test(v)).length > 3
+  const submissionId = randomId(12)
+  const spam = !!honeypot || linkSpam
   await commit(env, [
     {
-      path: `formSubmissions/${randomId(12)}`,
+      path: `formSubmissions/${submissionId}`,
       mustNotExist: true,
-      data: { formId, formName: def.name, websiteId: manifest.websiteId, workspaceId: manifest.workspaceId, pagePath, data, submittedAt: SERVER_TIME, status: honeypot || linkSpam ? 'spam' : 'new' },
+      data: { formId, formName: def.name, websiteId: manifest.websiteId, workspaceId: manifest.workspaceId, pagePath, data, submittedAt: SERVER_TIME, status: spam ? 'spam' : 'new' },
     },
   ])
+  // Mailchimp / webhooks / Slack / Discord run after the response so visitors never wait on them.
+  if (!spam) ctx.waitUntil(deliverSubmission(env, manifest.websiteId, submissionId, { formId, formName: def.name, siteName: manifest.siteName, pagePath, fields: def.fields, data, submittedAt: new Date().toISOString() }))
   if (wantsJson) return Response.json({ ok: true })
   return new Response(null, { status: 303, headers: { Location: `${back}#form-${formId.replace(/[^a-zA-Z0-9_-]/g, '')}`, 'Cache-Control': 'no-store' } })
 }

@@ -1,3 +1,4 @@
+import type { FormIntegrations, MaskedIntegrations, IntegrationKind } from '@/shared/integrations'
 import { api, apiBlob } from '@/lib/api'
 import type { PublishingJob } from '@/shared/types'
 
@@ -35,3 +36,10 @@ export async function hashPagePassword(password: string) {
 
 export type CloudflareCheck = { configured: boolean; results: { check: string; ok: boolean; detail: string }[]; note?: string }
 export const checkCloudflare = () => api<CloudflareCheck>('/api/cloudflare/check')
+
+/* ------------------------------------------------------------------ integrations */
+export type IntegrationPatch = { [K in IntegrationKind]?: Partial<NonNullable<FormIntegrations[K]>> | null }
+export const getIntegrations = (websiteId: string) => api<MaskedIntegrations>(`/api/websites/${websiteId}/integrations`)
+export const saveIntegrations = (websiteId: string, patch: IntegrationPatch) => api<MaskedIntegrations>(`/api/websites/${websiteId}/integrations`, { method: 'PUT', body: patch })
+export const testIntegration = (websiteId: string, kind: IntegrationKind) => api<{ ok: boolean; message: string }>(`/api/websites/${websiteId}/integrations/test`, { method: 'POST', body: { kind } })
+export const mailchimpLists = (websiteId: string, apiKey?: string) => api<{ lists: { id: string; name: string; members: number }[] }>(`/api/websites/${websiteId}/integrations/mailchimp/lists`, { method: 'POST', body: { apiKey } })

@@ -168,6 +168,8 @@ service cloud.firestore {
     match /analyticsDaily/{id} { allow read: if isMember(resource.data.workspaceId); allow write: if false; }
     match /auditLogs/{id} { allow read: if atLeast(resource.data.workspaceId, 'owner'); allow write: if false; }
     match /previewTokens/{id} { allow read, write: if false; }
+    // Form integration secrets (Mailchimp keys, webhook URLs): Worker only.
+    match /integrations/{id} { allow read, write: if false; }
 
     match /{document=**} { allow read, write: if false; }
   }

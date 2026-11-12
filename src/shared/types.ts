@@ -1,3 +1,4 @@
+import type { TrackingSettings } from './integrations'
 import type { GlobalStyles } from './style'
 
 export type Role = 'owner' | 'admin' | 'editor' | 'viewer'
@@ -34,6 +35,8 @@ export type WebsiteSettings = {
   redirects?: Redirect[]
   notFoundPageId?: string | null
   analyticsEnabled?: boolean
+  /** Google Analytics, Microsoft Clarity, Tag Manager and Meta Pixel IDs (added to published pages only). */
+  tracking?: TrackingSettings
 }
 
 export type Website = {

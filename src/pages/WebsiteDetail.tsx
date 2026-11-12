@@ -13,12 +13,14 @@ import { SettingsTab } from './website/SettingsTab'
 import { PublishingTab } from './website/PublishingTab'
 import { FormsTab } from './website/FormsTab'
 import { AnalyticsTab } from './website/AnalyticsTab'
+import { IntegrationsTab } from './website/IntegrationsTab'
 
 const TABS = [
   ['pages', 'Pages'],
   ['settings', 'Settings'],
   ['publishing', 'Publishing'],
   ['forms', 'Forms'],
+  ['integrations', 'Integrations'],
   ['analytics', 'Analytics'],
 ] as const
 
@@ -90,6 +92,7 @@ export function WebsiteDetail() {
       {tab === 'settings' && <SettingsTab site={site} pages={sorted} />}
       {tab === 'publishing' && <PublishingTab site={site} />}
       {tab === 'forms' && <FormsTab site={site} />}
+      {tab === 'integrations' && <IntegrationsTab site={site} />}
       {tab === 'analytics' && <AnalyticsTab site={site} pages={sorted} />}
       <SitePreviewDialog site={preview ? site : null} onClose={() => setPreview(false)} />
     </>

@@ -6,6 +6,7 @@ import { normalizeFormFields, signupFields } from './blocks'
 import { escapeHtml, safeStyleSheet, safeUrl } from './sanitize'
 import { SITE_CSS } from './site-css'
 import { fontLinks } from './fonts'
+import { trackingBody, trackingHead } from './integrations'
 import { globalStylesCss } from './style'
 import type { BlockContext, FormFieldDef, LinkValue, Page, SeoSettings, Website } from './types'
 
@@ -221,6 +222,7 @@ export function renderDocument(input: DocumentInput): string {
     fontLinks(globalStylesCss(input.website.globalStyles), body, custom ? settings.customCss : ''),
     `<style>${globalStylesCss(input.website.globalStyles)}${SITE_CSS}${custom ? safeStyleSheet(settings.customCss) : ''}</style>`,
     jsonLd && `<script type="application/ld+json">${jsonLd}</script>`,
+    input.mode === 'publish' ? trackingHead(settings.tracking) : '',
     custom && settings.customHeadHtml ? settings.customHeadHtml : '',
   ]
     .filter(Boolean)
@@ -228,7 +230,7 @@ export function renderDocument(input: DocumentInput): string {
   const tail = custom
     ? [settings.customBodyHtml || '', settings.customJs ? `<script>${String(settings.customJs).replace(/<\/script/gi, '<\\/script')}</script>` : ''].join('\n')
     : ''
-  return `<!doctype html>\n<html lang="${lang}">\n<head>\n${head}\n</head>\n<body>\n<a class="lps-skip" href="#main">Skip to content</a>\n${body}\n${tail}\n</body>\n</html>\n`
+  return `<!doctype html>\n<html lang="${lang}">\n<head>\n${head}\n</head>\n<body>\n${input.mode === 'publish' ? trackingBody(settings.tracking) : ''}<a class="lps-skip" href="#main">Skip to content</a>\n${body}\n${tail}\n</body>\n</html>\n`
 }
 
 export function renderSitemap(origin: string, pages: Pick<Page, 'slug' | 'isHomepage' | 'seo' | 'protection'>[], lastmod: string): string {

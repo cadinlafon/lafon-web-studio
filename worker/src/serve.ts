@@ -53,7 +53,7 @@ export async function serveSite(req: Request, env: Env, ctx: ExecutionContext, s
   if (!manifest) return notPublished(https)
   const prefix = deployPrefix(site.websiteId, current.deploymentId)
 
-  if (site.path.startsWith('/_forms/')) return handleFormSubmit(req, env, site, manifest)
+  if (site.path.startsWith('/_forms/')) return handleFormSubmit(req, env, ctx, site, manifest)
   if (req.method !== 'GET' && req.method !== 'HEAD' && !(req.method === 'POST' && manifest.protected[normalize(site.path)])) return new Response('Method not allowed', { status: 405 })
 
   // Redirects configured in website settings.
