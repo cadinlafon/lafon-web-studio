@@ -171,6 +171,8 @@ You keep Bluehost as the registrar. Recommended path (**Cloudflare-managed DNS**
 4. Back in Page Studio click **Check now** (repeat after propagation — minutes to 24–48h). When the zone is active, the Worker attaches the hostname (Workers Custom Domain), Cloudflare issues the certificate, and the domain is marked **Connected**. If a record for that hostname still points at Bluehost hosting, you're asked before it is replaced; MX/TXT records are never touched.
 5. Add `www.example.com` the same way and mark your preferred one **Primary** — the other redirects to it. Republish so canonical URLs and the sitemap use the domain.
 
+**Simple DNS-record connections (recommended once set up):** see [docs/CONNECTING-DOMAINS.md](docs/CONNECTING-DOMAINS.md) for the one-time Cloudflare for SaaS setup and the user flow.
+
 **Alternative: keep DNS at Bluehost (CNAME)** — only for subdomains like `www.example.com`; root domains can't be a CNAME at Bluehost. Requires Cloudflare for SaaS on a zone you already have on Cloudflare (see costs): set `SAAS_ZONE_ID` and `SAAS_CNAME_TARGET` (a proxied hostname on that zone routed to this Worker, e.g. `sites.yourdomain.com` with a Worker route `*/*` on that zone). The wizard then shows the CNAME + TXT validation records to add in Bluehost.
 
 Safety: a hostname can only be registered once in the app (the Firestore id *is* the hostname), domain records are server-write-only, and attaching requires control of the DNS (nameservers or TXT validation), so a domain can't be pointed at someone else's site.

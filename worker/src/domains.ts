@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { AuthUser } from './auth'
 import { audit, requireRole } from './authz'
-import { attachWorkerDomain, certificateStatus, cfConfigured, createCustomHostname, createZone, deleteCustomHostname, detachWorkerDomain, dohLookup, findZone, getCustomHostname, listDnsRecords } from './cloudflare'
+import { attachWorkerDomain, certificateStatus, cfConfigured, createCustomHostname, createZone, deleteCustomHostname, detachWorkerDomain, dohLookup, findZone, getCustomHostname, listDnsRecords, recheckCustomHostname, type CustomHostname } from './cloudflare'
+import { detectDnsProvider } from '../../src/shared/dnsProviders'
 import type { Env } from './env'
 import { commit, getDoc, query, SERVER_TIME, type Doc, type Write } from './firestore'
 import { HttpError, json, readJson } from './http'
@@ -38,15 +39,63 @@ async function liveDns(hostname: string, apex: string) {
   return { ns, a, aaaa, cname, mx, txt, dmarc }
 }
 
-function guessProvider(ns: string[]): { registrar: string; dnsHost: string } {
-  const all = ns.join(' ').toLowerCase()
-  if (/bluehost/.test(all)) return { registrar: 'Bluehost', dnsHost: 'Bluehost' }
-  if (/cloudflare\.com/.test(all)) return { registrar: 'Unknown (DNS at Cloudflare)', dnsHost: 'Cloudflare' }
-  if (/domaincontrol\.com/.test(all)) return { registrar: 'GoDaddy', dnsHost: 'GoDaddy' }
-  if (/registrar-servers\.com/.test(all)) return { registrar: 'Namecheap', dnsHost: 'Namecheap' }
-  if (/googledomains|google/.test(all)) return { registrar: 'Google / Squarespace', dnsHost: 'Google' }
-  if (/hostgator|websitewelcome/.test(all)) return { registrar: 'HostGator', dnsHost: 'HostGator' }
-  return { registrar: ns.length ? 'Unknown' : 'Not found', dnsHost: ns.length ? ns[0] : 'None' }
+function guessProvider(ns: string[]): { registrar: string; dnsHost: string; dnsProviderId: string } {
+  const p = detectDnsProvider(ns)
+  if (p.id !== 'generic') return { registrar: p.id === 'cloudflare' ? 'Unknown (DNS at Cloudflare)' : p.name, dnsHost: p.name, dnsProviderId: p.id }
+  return { registrar: ns.length ? 'Unknown' : 'Not found', dnsHost: ns.length ? ns[0] : 'None', dnsProviderId: 'generic' }
+}
+
+/** Who the domain is registered with, from public RDAP data (best effort, 4s max). */
+async function rdapRegistrar(apex: string): Promise<string | null> {
+  try {
+    const res = await fetch(`https://rdap.org/domain/${encodeURIComponent(apex)}`, { headers: { Accept: 'application/rdap+json' }, signal: AbortSignal.timeout(4000) })
+    if (!res.ok) return null
+    const body = (await res.json()) as any
+    const reg = (body.entities || []).find((e: any) => (e.roles || []).includes('registrar'))
+    const fn = reg?.vcardArray?.[1]?.find((v: any) => v[0] === 'fn')?.[3]
+    return typeof fn === 'string' && fn.trim() ? fn.trim().slice(0, 80) : null
+  } catch {
+    return null
+  }
+}
+
+const bare = (h: string) => h.toLowerCase().replace(/\.$/, '')
+
+/** CNAME mode: does the hostname point at our target yet? Checked over public DNS, so it works the moment the record is live. */
+async function cnameState(env: Env, hostname: string): Promise<{ status: 'ok' | 'wrong' | 'missing'; seen: string[] }> {
+  const target = bare(env.SAAS_CNAME_TARGET || '')
+  const [cname, a, aaaa] = await Promise.all([dohLookup(hostname, 'CNAME'), dohLookup(hostname, 'A'), dohLookup(hostname, 'AAAA')])
+  const seen = [...cname.map((c) => `CNAME ${c}`), ...(cname.length ? [] : [...a.map((x) => `A ${x}`), ...aaaa.map((x) => `AAAA ${x}`)])]
+  if (target && cname.some((c) => bare(c) === target)) return { status: 'ok', seen }
+  return { status: seen.length ? 'wrong' : 'missing', seen }
+}
+
+/** CNAME mode with a root domain: does http://example.com send visitors to the www hostname yet? */
+async function apexForwardState(apex: string, hostname: string): Promise<{ status: 'ok' | 'missing' | 'unknown'; location: string | null }> {
+  for (const scheme of ['http', 'https']) {
+    try {
+      const res = await fetch(`${scheme}://${apex}/`, { redirect: 'manual', signal: AbortSignal.timeout(5000) })
+      const loc = res.headers.get('location')
+      if (res.status >= 300 && res.status < 400 && loc) {
+        const to = new URL(loc, `${scheme}://${apex}/`).hostname.toLowerCase()
+        if (to === hostname) return { status: 'ok', location: loc }
+        if (to !== apex) return { status: 'missing', location: loc }
+      } else return { status: 'missing', location: null }
+    } catch {
+      // try the other scheme; if both fail the root domain doesn't answer at all
+    }
+  }
+  return { status: 'unknown', location: null }
+}
+
+/** One plain-language line for a custom hostname that isn't active yet. */
+function saasProblem(cn: { status: string; seen: string[] }, ch: CustomHostname | null, target: string, hostname: string): string | null {
+  if (cn.status === 'missing') return `We can't find a record for ${hostname} yet. Add the CNAME record below. New records usually show up within a few minutes (sometimes up to an hour).`
+  if (cn.status === 'wrong') return `${hostname} still points to ${cn.seen.join(', ')}. Change it to a CNAME pointing to ${target} (delete the old record if your provider won't let you edit it).`
+  if (!ch) return 'Record found. Setting up your domain — check again in a minute.'
+  if (ch.status !== 'active') return `Record found. Verifying your domain${ch.verification_errors?.length ? ` (${ch.verification_errors.join('; ')})` : ''} — this usually takes 1–5 minutes.`
+  if (ch.ssl?.status !== 'active') return 'Verified. Issuing your free HTTPS certificate — this usually takes a few minutes.'
+  return null
 }
 
 function emailWarnings(live: Awaited<ReturnType<typeof liveDns>>): string[] {
@@ -69,9 +118,10 @@ export async function inspect(req: Request, env: Env, user: AuthUser): Promise<R
     const member = await getDoc(env, `workspaceMembers/${existing.workspaceId}_${user.uid}`)
     alreadyRegistered = { sameWorkspace: !!member, websiteName: member && existing.websiteId ? (await getDoc(env, `websites/${existing.websiteId}`))?.name : undefined }
   }
-  const live = await liveDns(hostname, apex)
+  const [live, registrar] = await Promise.all([liveDns(hostname, apex), rdapRegistrar(apex)])
   const zone = cfConfigured(env) ? await findZone(env, apex).catch(() => null) : null
   const guess = guessProvider(live.ns)
+  if (registrar) guess.registrar = registrar
   const saasAvailable = !!(env.SAAS_ZONE_ID && env.SAAS_CNAME_TARGET && cfConfigured(env))
   return json({
     hostname,
@@ -82,17 +132,20 @@ export async function inspect(req: Request, env: Env, user: AuthUser): Promise<R
     nameserversAreCloudflare: live.ns.some((n) => n.endsWith('.ns.cloudflare.com')),
     registrarGuess: guess.registrar,
     dnsHostGuess: guess.dnsHost,
+    dnsProviderId: guess.dnsProviderId,
+    // The address users would actually connect in CNAME mode (root domains get www).
+    connectHostname: hostname === apex ? `www.${hostname}` : hostname,
     zone: zone ? { id: zone.id, status: zone.status, nameServers: zone.name_servers } : null,
     saasAvailable,
     saasTarget: env.SAAS_CNAME_TARGET || null,
-    recommended: 'cloudflare-zone',
+    recommended: saasAvailable ? 'saas-cname' : 'cloudflare-zone',
     emailWarnings: emailWarnings(live),
     cloudflareConfigured: cfConfigured(env),
   })
 }
 
 export async function createDomain(req: Request, env: Env, user: AuthUser): Promise<Response> {
-  const body = await readJson<{ hostname: string; websiteId: string | null; method: 'cloudflare-zone' | 'saas-cname'; workspaceId?: string }>(req)
+  const body = await readJson<{ hostname: string; websiteId: string | null; method: 'cloudflare-zone' | 'saas-cname'; workspaceId?: string; forwardApex?: boolean }>(req)
   const hostname = normalizeHostname(body.hostname)
   let workspaceId = body.workspaceId || ''
   if (body.websiteId) {
@@ -108,17 +161,20 @@ export async function createDomain(req: Request, env: Env, user: AuthUser): Prom
   const method = body.method === 'saas-cname' ? 'saas-cname' : 'cloudflare-zone'
   const apex = apexOf(hostname)
   if (method === 'saas-cname') {
-    if (hostname === apex) throw new HttpError(400, 'Root domains cannot use a CNAME at Bluehost. Use Cloudflare-managed DNS instead.')
-    if (!env.SAAS_ZONE_ID || !env.SAAS_CNAME_TARGET) throw new HttpError(400, 'CNAME connections need Cloudflare for SaaS configured on the Worker (SAAS_ZONE_ID, SAAS_CNAME_TARGET).')
+    if (hostname === apex) throw new HttpError(400, `Root domains can't use a CNAME record. Connect www.${hostname} instead and forward ${hostname} to it.`)
+    if (!env.SAAS_ZONE_ID || !env.SAAS_CNAME_TARGET || !cfConfigured(env)) throw new HttpError(400, 'Simple DNS connections aren’t set up on this Page Studio yet (Cloudflare for SaaS: SAAS_ZONE_ID, SAAS_CNAME_TARGET).')
   }
-  const live = await liveDns(hostname, apex)
+  const [live, registrar] = await Promise.all([liveDns(hostname, apex), rdapRegistrar(apex)])
   const guess = guessProvider(live.ns)
   const domain = {
     workspaceId,
     websiteId: body.websiteId || null,
     hostname,
     apexDomain: apex,
-    registrar: guess.registrar,
+    registrar: registrar || guess.registrar,
+    dnsHostName: guess.dnsHost,
+    dnsProviderId: guess.dnsProviderId,
+    forwardApex: method === 'saas-cname' && !!body.forwardApex && hostname === `www.${apex}`,
     dnsProvider: live.ns.some((n) => n.endsWith('.ns.cloudflare.com')) ? 'cloudflare' : live.ns.length ? 'external' : 'unknown',
     method,
     verificationStatus: 'pending',
@@ -187,13 +243,30 @@ export async function getDomainDetail(env: Env, user: AuthUser, id: string): Pro
       if (zone?.status === 'active') notes.push('Nameservers are pointing to Cloudflare. Click “Check now” to connect the website and provision HTTPS.')
     } else if (!cfConfigured(env)) notes.push('Configure CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID on the Worker to continue.')
   } else {
-    const ch = cfConfigured(env) ? await getCustomHostname(env, d.hostname).catch(() => null) : null
-    const records: any[] = [{ type: 'CNAME', name: d.hostname.slice(0, -(d.apexDomain.length + 1)) || '@', content: env.SAAS_CNAME_TARGET }]
-    if (ch?.ownership_verification) records.push({ type: 'TXT', name: ch.ownership_verification.name, content: ch.ownership_verification.value })
-    for (const v of ch?.ssl?.validation_records || []) if (v.txt_name && v.txt_value) records.push({ type: 'TXT', name: v.txt_name, content: v.txt_value })
-    instructions.records = records
-    notes.push('In Bluehost, enter the Host without the domain (e.g. “www” for www.example.com). TTL can stay at the default.')
-    if (ch?.verification_errors?.length) notes.push(`Cloudflare reports: ${ch.verification_errors.join('; ')}`)
+    const target = env.SAAS_CNAME_TARGET || ''
+    const [ch, cn, fwd] = await Promise.all([
+      cfConfigured(env) ? getCustomHostname(env, d.hostname).catch(() => null) : Promise.resolve(null),
+      cnameState(env, d.hostname),
+      d.forwardApex ? apexForwardState(d.apexDomain, d.hostname) : Promise.resolve(null),
+    ])
+    const sub = d.hostname.slice(0, -(d.apexDomain.length + 1)) || '@'
+    instructions.records = [{ type: 'CNAME', name: sub, fullName: d.hostname, content: target }]
+    // Only needed if automatic verification gets stuck (e.g. the DNS host proxies or flattens the CNAME).
+    const backup: any[] = []
+    if (ch?.ownership_verification) backup.push({ type: 'TXT', name: ch.ownership_verification.name.replace(`.${d.apexDomain}`, ''), fullName: ch.ownership_verification.name, content: ch.ownership_verification.value })
+    for (const v of ch?.ssl?.validation_records || []) if (v.txt_name && v.txt_value) backup.push({ type: 'TXT', name: v.txt_name.replace(`.${d.apexDomain}`, ''), fullName: v.txt_name, content: v.txt_value })
+    instructions.backupRecords = backup
+    instructions.dnsProviderId = d.dnsProviderId || guessProvider((await dohLookup(d.apexDomain, 'NS'))).dnsProviderId
+    instructions.check = {
+      dns: cn.status,
+      seen: cn.seen,
+      verified: ch?.status === 'active',
+      https: ch?.ssl?.status === 'active',
+      live: d.connectionStatus === 'connected',
+      problem: d.connectionStatus === 'connected' ? null : saasProblem(cn, ch, target, d.hostname),
+      apexForward: fwd ? fwd.status : null,
+      apexLocation: fwd?.location || null,
+    }
   }
   return json({ domain: d, instructions })
 }
@@ -234,12 +307,22 @@ export async function verifyDomain(req: Request, env: Env, user: AuthUser, id: s
         patch.lastError = patch.sslStatus === 'active' ? null : 'Connected. Cloudflare is issuing the HTTPS certificate — this usually takes a few minutes.'
       }
     } else {
-      const ch = (await getCustomHostname(env, d.hostname)) || (await createCustomHostname(env, d.hostname))
+      const cn = await cnameState(env, d.hostname)
+      let ch = (await getCustomHostname(env, d.hostname)) || (await createCustomHostname(env, d.hostname))
+      // The record just appeared: nudge Cloudflare to validate now instead of on its own schedule.
+      if (cn.status === 'ok' && (ch.status !== 'active' || ch.ssl?.status !== 'active')) {
+        await recheckCustomHostname(env, ch)
+        ch = (await getCustomHostname(env, d.hostname)) || ch
+      }
+      const live = ch.status === 'active' && ch.ssl?.status === 'active'
+      patch.dnsStatus = cn.status
       patch.verificationStatus = ch.status === 'active' ? 'verified' : 'pending'
       patch.sslStatus = ch.ssl?.status === 'active' ? 'active' : 'pending'
-      patch.connectionStatus = ch.status === 'active' ? 'connected' : 'connecting'
-      patch.lastError = ch.status === 'active' ? null : `Cloudflare status: ${ch.status}${ch.verification_errors?.length ? ` — ${ch.verification_errors.join('; ')}` : ''}. Make sure the records below exist in Bluehost.`
+      patch.connectionStatus = live ? 'connected' : 'connecting'
+      patch.dnsProvider = 'external'
+      patch.lastError = live ? null : saasProblem(cn, ch, env.SAAS_CNAME_TARGET || '', d.hostname)
       if (ch.status === 'active') patch.verifiedAt = SERVER_TIME
+      if (d.forwardApex) patch.apexForwardStatus = (await apexForwardState(d.apexDomain, d.hostname)).status
     }
   } catch (e) {
     if (e instanceof HttpError && e.code === 'dns_conflict') {
@@ -251,7 +334,7 @@ export async function verifyDomain(req: Request, env: Env, user: AuthUser, id: s
   }
   await commit(env, [{ path: `domains/${d.id}`, data: patch }])
   if (patch.connectionStatus === 'connected') await syncRoutes(env, d.websiteId)
-  await audit(env, user, d.workspaceId, 'domain.verify', d.hostname, { status: patch.connectionStatus })
+  if (patch.connectionStatus !== d.connectionStatus) await audit(env, user, d.workspaceId, 'domain.verify', d.hostname, { status: patch.connectionStatus })
   return json({ domain: await getDoc(env, `domains/${d.id}`) })
 }
 

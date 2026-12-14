@@ -101,8 +101,18 @@ export async function getCustomHostname(env: Env, hostname: string): Promise<Cus
   return list[0] || null
 }
 
+/**
+ * HTTP validation: once the customer's CNAME points at SAAS_CNAME_TARGET, Cloudflare verifies ownership and
+ * issues the certificate on its own, so the customer only ever has to add that one record. The TXT records
+ * Cloudflare also returns are shown as an optional backup.
+ */
 export async function createCustomHostname(env: Env, hostname: string): Promise<CustomHostname> {
-  return (await getCustomHostname(env, hostname)) || cf<CustomHostname>(env, `/zones/${env.SAAS_ZONE_ID}/custom_hostnames`, { method: 'POST', body: JSON.stringify({ hostname, ssl: { method: 'txt', type: 'dv' } }) })
+  return (await getCustomHostname(env, hostname)) || cf<CustomHostname>(env, `/zones/${env.SAAS_ZONE_ID}/custom_hostnames`, { method: 'POST', body: JSON.stringify({ hostname, ssl: { method: 'http', type: 'dv', settings: { min_tls_version: '1.2' } } }) })
+}
+
+/** Ask Cloudflare to re-check a pending custom hostname now (same settings, so nothing changes). */
+export async function recheckCustomHostname(env: Env, ch: CustomHostname) {
+  await cf(env, `/zones/${env.SAAS_ZONE_ID}/custom_hostnames/${ch.id}`, { method: 'PATCH', body: JSON.stringify({ ssl: { method: 'http', type: 'dv', settings: { min_tls_version: '1.2' } } }) }).catch((e) => console.warn('custom hostname recheck failed', e))
 }
 
 export async function deleteCustomHostname(env: Env, hostname: string) {

@@ -114,6 +114,15 @@ export type Domain = {
   lastError?: string | null
   createdAt?: unknown
   verifiedAt?: unknown
+  /** CNAME mode: the user typed the root domain, so send it to this (www) hostname with registrar forwarding. */
+  forwardApex?: boolean
+  /** CNAME mode: whether the www record points at us yet ('ok'), points elsewhere ('wrong') or doesn't exist ('missing'). */
+  dnsStatus?: 'ok' | 'wrong' | 'missing'
+  /** CNAME mode: does the root domain redirect to this hostname yet. */
+  apexForwardStatus?: 'ok' | 'missing' | 'unknown'
+  /** Where the domain's DNS is managed (id from shared/dnsProviders), used to pick the right how-to guide. */
+  dnsProviderId?: string
+  dnsHostName?: string
 }
 
 export type AssetCategory = 'image' | 'video' | 'font' | 'document' | 'other'
