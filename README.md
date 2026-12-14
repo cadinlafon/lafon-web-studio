@@ -1,6 +1,16 @@
-# LaFon Page Studio
+# LaFon Web Studio
 
-A private, multi-website visual landing-page builder. Build pages with a drag-and-drop editor, publish them as static sites on Cloudflare's edge, and connect domains you bought at Bluehost — without Wix, Squarespace or Webflow.
+**Build a website, connect your domain and list it.**
+
+LaFon Web Studio (the app calls itself *LaFon Page Studio*) is a multi-website visual builder. You design pages in a drag-and-drop editor, publish them as fast static sites on Cloudflare's edge and connect domains you already own — without Wix, Squarespace or Webflow. Everything runs on free tiers.
+
+| | |
+|---|---|
+| Editor | https://lafondevpages.web.app (Firebase Hosting) |
+| API + site server | https://lafon-page-studio.cadinlafon.workers.dev (Cloudflare Worker) |
+| Default site address | `https://lafon-page-studio.cadinlafon.workers.dev/s/<slug>/`, or your own domain |
+
+**Quick start:** `npm install`, copy `.env.example` → `.env.local` and `worker/.dev.vars.example` → `worker/.dev.vars`, then run `npm run worker:dev` and `npm run dev` (http://localhost:5340). Full setup is in sections 2–5; deploying is in [section 7](#7-deploy-the-editor-app).
 
 - **Editor app** — React + TypeScript + Vite + Tailwind + Puck (open-source visual editor), Firebase Auth + Firestore.
 - **Edge Worker** — one Cloudflare Worker (https://lafon-page-studio.cadinlafon.workers.dev) that is both the private API (publishing, uploads, domains, previews) and the web server for every published website. Published sites live in Workers KV (free, no card); uploaded media lives in Backblaze B2.
@@ -9,15 +19,15 @@ A private, multi-website visual landing-page builder. Build pages with a drag-an
 ```
 ┌──────────────────────┐   Firebase Auth ID token   ┌───────────────────────────┐
 │ Editor app (SPA)     │ ─────────────────────────▶ │ Worker  /api/*            │
-│ Cloudflare Pages     │                            │  publish · rollback       │
+│ Firebase Hosting     │                            │  publish · rollback       │
 │ Firestore (rules)    │ ◀── live data ──────────── │  uploads · domains        │
 └──────────────────────┘                            │  previews · export        │
                                                     │ Worker  (any other host)  │
-   visitors ──────── https://yourdomain.com ──────▶ │  serves sites from R2     │
+   visitors ──────── https://yourdomain.com ──────▶ │  serves sites from KV     │
                                                     │  forms · password pages   │
                                                     │  analytics (no cookies)   │
                                                     └─────────┬─────────────────┘
-                                                              │ R2: media/, sites/, routes/
+                                                              │ KV: sites/, routes/ · B2: media/
                                                               │ Firestore REST (service account)
 ```
 
@@ -40,6 +50,8 @@ A private, multi-website visual landing-page builder. Build pages with a drag-an
 | Forms | Contact/signup forms work without JavaScript. Server-side validation against the published schema, honeypot, rate limiting, link-spam heuristic, submissions inbox with read/archive/spam, CSV export. |
 | SEO | Title, description, canonical, Open Graph, Twitter card, favicon, JSON-LD, sitemap.xml, robots.txt, redirects (301/302), noindex — all in the static HTML. |
 | Analytics | Server-side page views, approximate unique visitors (daily-rotating salted hash, nothing stored about the visitor), referrers, devices, popular pages, 7/30/90-day views. Bots filtered. Can be turned off per site. |
+| Building blocks | Embeds (YouTube, Spotify, Google Maps, Calendly and more), freeze a block across pages (shared headers/footers), groups, an Elements panel, a Draw panel, pop-ups, and custom forms with your own fields. |
+| AI agent | An in-editor assistant that can build and edit pages, running on free OpenRouter models (it picks the strongest current free model and skips gated ones). Needs `OPENROUTER_API_KEY` on the Worker. |
 | Team | Google sign-in. Workspaces with Owner / Admin / Editor / Viewer roles. Invitations by Google email address (no email service needed). Enforced by Firestore rules and by the Worker. Audit log of administrative actions. |
 
 ---
@@ -151,6 +163,8 @@ The editor is hosted on Firebase Hosting, site **`lafondevpages`** in the `farm-
 ```bash
 npm run deploy:app
 ```
+
+**Deploy the Worker** with `npm run worker:deploy` (it runs `wrangler deploy` inside `worker/`). Never run `npx wrangler deploy` from the repo root: that deploys a Worker version without its secrets. After a Worker deploy, open `/api/health` (or Settings → Infrastructure) and check that every feature is green.
 
 That builds and deploys only the `lafondevpages` site (the project's other Hosting sites are untouched). The editor's origin must be listed in `ALLOWED_ORIGINS` in `worker/wrangler.toml` (already done for `lafondevpages.web.app`) and in Firebase → Authentication → Settings → **Authorized domains**.
 
